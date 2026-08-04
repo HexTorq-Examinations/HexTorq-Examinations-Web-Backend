@@ -1,11 +1,21 @@
 const { buildTableBuffer, readRowsFromBuffer } = require('./tabularFiles');
 
 const MAX_ROWS = 500;
-const TEMPLATE_HEADERS = ['Question', 'Type', 'Marks', 'Difficulty', 'Option1', 'Option2', 'Option3', 'Option4', 'Answer'];
+const MAX_IMPORT_TEST_CASES = 5;
+const TEMPLATE_HEADERS = [
+  'Question', 'Type', 'Marks', 'Difficulty', 'Option1', 'Option2', 'Option3', 'Option4', 'Answer', 'StarterCode',
+  'Input1', 'Output1', 'Input2', 'Output2', 'Input3', 'Output3',
+];
 const TEMPLATE_ROWS = [
-  ['What is the capital of France?', 'Multiple Choice', 1, 'Easy', 'Berlin', 'Madrid', 'Paris', 'Rome', 'Paris'],
-  ['Water boils at 100 degrees Celsius.', 'True/False', 1, 'Medium', '', '', '', '', 'True'],
-  ['Explain the significance of the Turing Test.', 'Descriptive', 5, 'Hard', '', '', '', '', ''],
+  ['What is the capital of France?', 'Multiple Choice', 1, 'Easy', 'Berlin', 'Madrid', 'Paris', 'Rome', 'Paris', '', '', '', '', '', '', ''],
+  ['Water boils at 100 degrees Celsius.', 'True/False', 1, 'Medium', '', '', '', '', 'True', '', '', '', '', '', '', ''],
+  ['Explain the significance of the Turing Test.', 'Descriptive', 5, 'Hard', '', '', '', '', '', '', '', '', '', '', '', ''],
+  ['The largest planet in our solar system is ____.', 'Fill in the Blank', 1, 'Easy', '', '', '', '', 'Jupiter', '', '', '', '', '', '', ''],
+  [
+    'Read two integers from input and print their sum.', 'Coding', 5, 'Medium', '', '', '', '', '',
+    'public class Main {\n  public static void main(String[] args) {\n    // your code here\n  }\n}',
+    '2 3', '5', '10 20', '30', '', '',
+  ],
 ];
 
 const normalizeHeader = (h) => String(h || '').trim().toLowerCase().replace(/\s+/g, '');
@@ -32,11 +42,18 @@ async function parseQuestionsWorkbook(buffer, filename, defaults) {
     marks: headerRow.indexOf('marks'),
     difficulty: headerRow.indexOf('difficulty'),
     type: headerRow.indexOf('type'),
+    starterCode: headerRow.indexOf('startercode'),
   };
   const optionIndices = [];
   for (let i = 1; i <= 10; i++) {
     const idx = headerRow.indexOf(`option${i}`);
     if (idx !== -1) optionIndices.push(idx);
+  }
+  const testCaseIndices = [];
+  for (let i = 1; i <= MAX_IMPORT_TEST_CASES; i++) {
+    const inputIdx = headerRow.indexOf(`input${i}`);
+    const outputIdx = headerRow.indexOf(`output${i}`);
+    if (inputIdx !== -1 || outputIdx !== -1) testCaseIndices.push({ inputIdx, outputIdx });
   }
 
   if (colIndex.question === -1) {
@@ -78,8 +95,32 @@ async function parseQuestionsWorkbook(buffer, filename, defaults) {
     let finalOptions = [];
     let finalCorrectAnswer = 0;
 
+    let finalTestCases;
+    let finalStarterCode;
+
     if (parsedType === 'Descriptive') {
       finalOptions = [];
+      finalCorrectAnswer = 0;
+    } else if (parsedType === 'Coding') {
+      finalOptions = [];
+      finalCorrectAnswer = 0;
+      finalStarterCode = colIndex.starterCode !== -1 ? String(row[colIndex.starterCode] ?? '') : '';
+      finalTestCases = testCaseIndices
+        .map(({ inputIdx, outputIdx }) => ({
+          input: inputIdx !== -1 ? String(row[inputIdx] ?? '') : '',
+          expectedOutput: outputIdx !== -1 ? String(row[outputIdx] ?? '').trim() : '',
+        }))
+        .filter((testCase) => testCase.expectedOutput.length > 0);
+      if (finalTestCases.length === 0) {
+        errors.push({ row: rowNum, error: 'At least one Input/Output test case pair is required for Coding questions.' });
+        return;
+      }
+    } else if (parsedType === 'Fill in the Blank') {
+      if (!rawAnswer) {
+        errors.push({ row: rowNum, error: 'Answer is required for Fill in the Blank questions.' });
+        return;
+      }
+      finalOptions = [rawAnswer];
       finalCorrectAnswer = 0;
     } else if (parsedType === 'True/False') {
       finalOptions = ['True', 'False'];
@@ -140,6 +181,8 @@ async function parseQuestionsWorkbook(buffer, filename, defaults) {
       marks: parsedMarks,
       difficulty: parsedDifficulty,
       type: parsedType,
+      ...(finalTestCases ? { testCases: finalTestCases } : {}),
+      ...(finalStarterCode !== undefined ? { starterCode: finalStarterCode } : {}),
     });
   });
 

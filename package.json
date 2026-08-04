@@ -9,6 +9,7 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "worker:deadlines": "node src/deadline-worker.js",
+    "worker:coding-eval": "node src/coding-eval-worker.js",
     "test:security": "node --test test/tenant-security.test.js",
     "test:scoring": "node --test test/scoring.test.js",
     "test:auth": "node --test test/auth.test.js",
@@ -24,7 +25,7 @@
     "prisma:studio": "prisma studio"
   },
   "dependencies": {
-    "@prisma/client": "^6.3.1",
+    "@prisma/client": "^6.19.3",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "csv-parse": "^5.6.0",
@@ -43,7 +44,7 @@
     "ws": "^8.21.1"
   },
   "devDependencies": {
-    "prisma": "^6.3.1"
+    "prisma": "^6.19.3"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

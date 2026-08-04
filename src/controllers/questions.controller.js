@@ -14,6 +14,8 @@ const toPublic = (q) => ({
   options: repairQuestionOptions(q.options).options,
   correctAnswer: q.correctAnswer,
   explanation: q.explanation || undefined,
+  starterCode: q.starterCode || undefined,
+  testCases: Array.isArray(q.testCases) ? q.testCases : undefined,
   examId: q.examId,
 });
 
@@ -37,9 +39,27 @@ const assertExamEditable = (exam) => {
   }
 };
 
+const allowedTypes = ['Multiple Choice', 'True/False', 'Descriptive', 'Fill in the Blank', 'Coding'];
+const NO_OPTIONS_TYPES = new Set(['Descriptive', 'Coding']);
+const MAX_TEST_CASES = 20;
+
+const validateTestCases = (testCases) => {
+  if (!Array.isArray(testCases) || testCases.length === 0) {
+    throw new ApiError(400, 'Coding questions require at least one test case');
+  }
+  if (testCases.length > MAX_TEST_CASES) {
+    throw new ApiError(400, `Coding questions allow at most ${MAX_TEST_CASES} test cases`);
+  }
+  return testCases.map((testCase, index) => {
+    const input = String(testCase?.input ?? '');
+    const expectedOutput = String(testCase?.expectedOutput ?? '').trim();
+    if (!expectedOutput) throw new ApiError(400, `Test case ${index + 1} needs an expected output`);
+    return { input, expectedOutput };
+  });
+};
+
 const validateQuestion = (body) => {
   const type = body.type || 'Multiple Choice';
-  const allowedTypes = ['Multiple Choice', 'True/False'];
   if (!allowedTypes.includes(type)) throw new ApiError(400, `Unsupported question type: ${type}`);
   if (!body.text?.trim() || !body.subject?.trim()) throw new ApiError(400, 'Question text and subject are required');
   const marks = Number(body.marks ?? 1);
@@ -54,11 +74,21 @@ const validateQuestion = (body) => {
   if (type === 'True/False' && (options.length !== 2 || options[0].toLowerCase() !== 'true' || options[1].toLowerCase() !== 'false')) {
     throw new ApiError(400, 'True/False options must be exactly True and False');
   }
-  const correctAnswer = Number(body.correctAnswer);
-  if (!Number.isInteger(correctAnswer) || correctAnswer < 0 || correctAnswer >= options.length) {
+  if (type === 'Fill in the Blank' && options.length !== 1) {
+    throw new ApiError(400, 'Fill in the Blank questions require exactly one accepted answer');
+  }
+  if (NO_OPTIONS_TYPES.has(type) && options.length !== 0) {
+    throw new ApiError(400, `${type} questions cannot have options`);
+  }
+  const correctAnswer = NO_OPTIONS_TYPES.has(type) ? 0 : Number(body.correctAnswer);
+  if (!NO_OPTIONS_TYPES.has(type) && (!Number.isInteger(correctAnswer) || correctAnswer < 0 || correctAnswer >= options.length)) {
     throw new ApiError(400, 'Correct answer index is outside the available options');
   }
-  return { ...body, text: body.text.trim(), subject: body.subject.trim(), type, marks, options, correctAnswer };
+  const testCases = type === 'Coding' ? validateTestCases(body.testCases) : undefined;
+  const starterCode = type === 'Coding' ? String(body.starterCode || '') : undefined;
+  return {
+    ...body, text: body.text.trim(), subject: body.subject.trim(), type, marks, options, correctAnswer, testCases, starterCode,
+  };
 };
 
 const buildData = (body, examId) => ({
@@ -70,6 +100,8 @@ const buildData = (body, examId) => ({
   options: body.options || [],
   correctAnswer: Number(body.correctAnswer),
   explanation: body.explanation,
+  starterCode: body.type === 'Coding' ? (body.starterCode || null) : null,
+  testCases: body.type === 'Coding' ? body.testCases : undefined,
   examId,
 });
 
@@ -127,6 +159,8 @@ const update = asyncHandler(async (req, res) => {
       options: validated.options,
       correctAnswer: validated.correctAnswer,
       explanation: validated.explanation,
+      starterCode: validated.type === 'Coding' ? (validated.starterCode || null) : null,
+      testCases: validated.type === 'Coding' ? validated.testCases : null,
     },
   });
   res.json(toPublic(question));

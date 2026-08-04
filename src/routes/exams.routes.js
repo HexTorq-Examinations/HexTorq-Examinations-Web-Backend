@@ -18,6 +18,7 @@ router.get('/:id/my-attempt', authorize('STUDENT'), attemptCtrl.myAttemptStatus)
 router.get('/:id/scorecard.pdf', authorize('STUDENT'), attemptCtrl.myScorecard);
 router.post('/:id/start', authorize('STUDENT'), attemptCtrl.startAttempt);
 router.post('/:id/answer', authorize('STUDENT'), attemptCtrl.saveAnswer);
+router.post('/:id/run-code', authorize('STUDENT'), attemptCtrl.runCode);
 router.post('/:id/violation', authorize('STUDENT'), attemptCtrl.recordViolation);
 router.post('/:id/submit', authorize('STUDENT'), attemptCtrl.submitAttempt);
 

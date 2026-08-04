@@ -1,11 +1,13 @@
 const prisma = require('../lib/prisma');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
-const { answersMatch, scoreAttemptSnapshot } = require('../utils/scoring');
+const { answersMatch, scoreAttemptSnapshot, codeOutputMatches } = require('../utils/scoring');
 const PDFDocument = require('pdfkit');
 const crypto = require('crypto');
 const { getResolvedSettings } = require('../utils/platformSettings');
 const { repairQuestionOptions } = require('../utils/questionOptionRepair');
+const { runJavaBatch } = require('../utils/codeExecution');
+const { enqueueCodingEvaluationJob } = require('../services/codingEvaluation');
 
 // Unbiased Fisher-Yates shuffle. Never mutates the input array.
 const shuffle = (arr) => {
@@ -23,14 +25,19 @@ const buildQuestionSnapshot = (exam, questions) => {
     return {
       id: question.id,
       text: question.text,
+      type: question.type,
       options: exam.shuffleOptions ? shuffle(options) : [...options],
       correctAnswer: options[question.correctAnswer],
       marks: question.marks,
+      starterCode: question.type === 'Coding' ? (question.starterCode || '') : undefined,
     };
   });
   if (exam.shuffleQuestions) snapshot = shuffle(snapshot);
   return snapshot;
 };
+
+// Types with no fixed option list to pick from — students type a free-text answer instead.
+const FREE_TEXT_TYPES = new Set(['Descriptive', 'Fill in the Blank', 'Coding']);
 
 const repairSnapshotQuestion = (question) => {
   const options = repairQuestionOptions(question.options).options;
@@ -40,7 +47,12 @@ const repairSnapshotQuestion = (question) => {
 
 const repairQuestionSnapshot = (snapshot) => (Array.isArray(snapshot) ? snapshot.map(repairSnapshotQuestion) : []);
 
-const toCandidateQuestions = (snapshot) => repairQuestionSnapshot(snapshot).map(({ correctAnswer, ...question }) => question);
+// Strip the accepted-answer text out of `options` for free-text types before this
+// reaches the browser — it's the correct answer and must never be visible to students.
+const toCandidateQuestions = (snapshot) => repairQuestionSnapshot(snapshot).map(({ correctAnswer, ...question }) => ({
+  ...question,
+  options: FREE_TEXT_TYPES.has(question.type) ? [] : question.options,
+}));
 
 const normalizeAnswerMap = (answers, snapshot = []) => {
   const repairedSnapshot = repairQuestionSnapshot(snapshot);
@@ -77,9 +89,15 @@ const calculateScore = async (attempt) => {
   ]);
   const snapshot = repairQuestionSnapshot(frozenAttempt.questionSnapshot);
   const answers = records.length > 0 ? answerRecordsToMap(records, snapshot) : normalizeAnswerMap(legacyAnswers, snapshot);
+  const codingResults = Object.fromEntries(
+    records
+      .filter((r) => r.codingTotalCount !== null && r.codingTotalCount !== undefined)
+      .map((r) => [r.questionId, { passedCount: r.codingPassedCount, totalCount: r.codingTotalCount }]),
+  );
   return scoreAttemptSnapshot(snapshot, answers, {
     negativeMarking: frozenAttempt.negativeMarking,
     negativeMarkingRate: frozenAttempt.negativeMarkingRate,
+    codingResults,
   });
 };
 
@@ -111,7 +129,10 @@ const completeFinalizingAttempt = async (attemptId, finalStatus, endedAt) => {
     where: { id: attemptId, status: 'FINALIZING' },
     data: { status: resolvedFinalStatus, endedAt, score },
   });
-  if (completed.count > 0) await ensurePendingResult(frozenAttempt.examId);
+  if (completed.count > 0) {
+    await ensurePendingResult(frozenAttempt.examId);
+    await enqueueCodingEvaluationJob(attemptId, frozenAttempt.questionSnapshot);
+  }
   return prisma.examAttempt.findUnique({ where: { id: attemptId } });
 };
 
@@ -422,8 +443,14 @@ const saveAnswer = asyncHandler(async (req, res) => {
   const repairedSnapshot = repairQuestionSnapshot(frozenAttempt.questionSnapshot);
   const question = repairedSnapshot.find((item) => item.id === questionId);
   if (!question) throw new ApiError(400, 'Question is not part of this attempt');
-  const normalizedAnswer = question.options.find((option) => answersMatch(option, answer));
-  if (!normalizedAnswer) throw new ApiError(400, 'Answer is not a valid option for this question');
+  let normalizedAnswer;
+  if (FREE_TEXT_TYPES.has(question.type)) {
+    normalizedAnswer = String(answer ?? '').trim();
+    if (!normalizedAnswer) throw new ApiError(400, 'Answer cannot be empty');
+  } else {
+    normalizedAnswer = question.options.find((option) => answersMatch(option, answer));
+    if (!normalizedAnswer) throw new ApiError(400, 'Answer is not a valid option for this question');
+  }
 
   // Lock the attempt row while saving. The expiry worker must acquire the same
   // row before FINALIZING it, so an answer either commits before the deadline
@@ -437,12 +464,19 @@ const saveAnswer = asyncHandler(async (req, res) => {
       FOR UPDATE
     `;
     if (activeRows.length === 0) return null;
+    // Plain autosave never re-verifies Coding answers — clear any pass/fail
+    // recorded by an earlier Run so the UI doesn't show a stale "passed" badge
+    // for code that's since changed. runCode() re-populates these itself.
+    const codingReset = question.type === 'Coding'
+      ? { codingPassedCount: null, codingTotalCount: null, codingEvaluatedAt: null }
+      : {};
     return tx.examAnswer.upsert({
       where: { attemptId_questionId: { attemptId: attempt.id, questionId } },
       update: {
         selectedAnswer: normalizedAnswer,
         revision: { increment: 1 },
         syncStatus: 'SYNCED',
+        ...codingReset,
       },
       create: {
         attemptId: attempt.id,
@@ -464,6 +498,107 @@ const saveAnswer = asyncHandler(async (req, res) => {
     syncStatus: saved.syncStatus,
     savedAt: saved.savedAt,
   });
+});
+
+// Guards against a student (or a broken client) hammering the Run button and
+// piling up concurrent Docker containers on a VPS that also runs other
+// production services. No new dependency needed for limits this simple.
+const RUN_COOLDOWN_MS = 2000;
+const MAX_CONCURRENT_RUNS = 6;
+const lastRunAtByUser = new Map();
+let activeRunCount = 0;
+
+const runCode = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { questionId } = req.body;
+  if (!questionId) throw new ApiError(400, 'questionId is required');
+
+  const lastRunAt = lastRunAtByUser.get(req.user.id) || 0;
+  if (Date.now() - lastRunAt < RUN_COOLDOWN_MS) {
+    throw new ApiError(429, 'Please wait a moment before running again.');
+  }
+  if (activeRunCount >= MAX_CONCURRENT_RUNS) {
+    throw new ApiError(503, 'The code runner is busy. Please try again shortly.');
+  }
+
+  const attempt = await prisma.examAttempt.findFirst({
+    where: { examId: id, userId: req.user.id, status: 'IN_PROGRESS' },
+  });
+  if (!attempt) throw new ApiError(404, 'No active attempt found for this exam');
+  if (await finalizeIfExpired(attempt)) {
+    throw new ApiError(409, 'The exam time has ended and the attempt was submitted automatically');
+  }
+
+  const frozenAttempt = await ensureQuestionSnapshot(attempt);
+  const snapshot = Array.isArray(frozenAttempt.questionSnapshot) ? frozenAttempt.questionSnapshot : [];
+  const question = snapshot.find((item) => item.id === questionId);
+  if (!question || question.type !== 'Coding') throw new ApiError(400, 'This question does not accept code execution');
+
+  const questionRecord = await prisma.question.findUnique({ where: { id: questionId }, select: { testCases: true } });
+  const testCases = Array.isArray(questionRecord?.testCases) ? questionRecord.testCases : [];
+
+  const code = String(req.body.code ?? '');
+  lastRunAtByUser.set(req.user.id, Date.now());
+  activeRunCount += 1;
+  try {
+    const result = await runJavaBatch({ code, testCases });
+
+    if (result.executionFailed) {
+      return res.status(503).json({ message: 'The code runner is temporarily unavailable. Please try again.' });
+    }
+    if (result.compileError) {
+      return res.json({ compileError: result.compileError, testResults: null });
+    }
+
+    const testResults = result.testResults.map((r, idx) => ({
+      passed: !r.timedOut && codeOutputMatches(r.actualOutput, testCases[idx]?.expectedOutput),
+      timedOut: r.timedOut,
+    }));
+    const passedCount = testResults.filter((r) => r.passed).length;
+    const totalCount = testResults.length;
+
+    // Persist the code that was just verified, together with its fresh
+    // pass/fail count, in the same write — this is the "give marks directly"
+    // path: the post-submission worker later re-checks the truly final code.
+    const activeRows = await prisma.$queryRaw`
+      SELECT "id" FROM "ExamAttempt"
+      WHERE "id" = ${attempt.id} AND "status" = 'IN_PROGRESS' AND "expiresAt" > NOW()
+      FOR UPDATE
+    `;
+    if (activeRows.length > 0) {
+      await prisma.examAnswer.upsert({
+        where: { attemptId_questionId: { attemptId: attempt.id, questionId } },
+        update: {
+          selectedAnswer: code,
+          revision: { increment: 1 },
+          syncStatus: 'SYNCED',
+          codingPassedCount: passedCount,
+          codingTotalCount: totalCount,
+          codingEvaluatedAt: new Date(),
+        },
+        create: {
+          attemptId: attempt.id,
+          questionId,
+          selectedAnswer: code,
+          revision: 1,
+          syncStatus: 'SYNCED',
+          codingPassedCount: passedCount,
+          codingTotalCount: totalCount,
+          codingEvaluatedAt: new Date(),
+        },
+      });
+    }
+
+    res.json({
+      compileError: null,
+      testResults: testResults.map((r) => ({ passed: r.passed, timedOut: r.timedOut })),
+      passedCount,
+      totalCount,
+      allPassed: totalCount > 0 && passedCount === totalCount,
+    });
+  } finally {
+    activeRunCount -= 1;
+  }
 });
 
 const recordViolation = asyncHandler(async (req, res) => {
@@ -603,6 +738,9 @@ const myAttemptStatus = asyncHandler(async (req, res) => {
   const finalized = refreshedAttempt ? await finalizeIfExpired(refreshedAttempt) : null;
   const activeAttempt = finalized ? null : refreshedAttempt;
   const receiptAttempt = finalized || (!activeAttempt ? latestFinished : null);
+  const codingJob = receiptAttempt
+    ? await prisma.codingEvaluationJob.findUnique({ where: { attemptId: receiptAttempt.id } })
+    : null;
   const serverNow = new Date().toISOString();
   res.json({
     hasActiveAttempt: !!activeAttempt,
@@ -616,6 +754,12 @@ const myAttemptStatus = asyncHandler(async (req, res) => {
       ? (activeAttempt.answerRecords.length || Object.keys(activeAttempt.answers || {}).length)
       : 0,
     totalQuestions,
+    score: receiptAttempt?.score ?? null,
+    codingEvaluation: codingJob ? {
+      status: codingJob.status,
+      totalQuestions: codingJob.totalQuestions,
+      evaluatedQuestions: codingJob.evaluatedQuestions,
+    } : null,
   });
 });
 
@@ -643,6 +787,6 @@ const myScorecard = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  getExamForTaking, startAttempt, saveAnswer, recordViolation, submitAttempt, myHistory, myAttemptStatus,
-  myScorecard, processDeadlineJobs,
+  getExamForTaking, startAttempt, saveAnswer, runCode, recordViolation, submitAttempt, myHistory, myAttemptStatus,
+  myScorecard, processDeadlineJobs, calculateScore,
 };

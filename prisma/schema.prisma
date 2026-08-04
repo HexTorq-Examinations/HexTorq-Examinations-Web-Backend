@@ -200,21 +200,26 @@ model Question {
   options       String[]
   correctAnswer Int      @default(0)
   explanation   String?
+  starterCode   String?
+  testCases     Json?
   examId        String
   exam          Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
   createdAt     DateTime @default(now())
 }
 
 model ExamAnswer {
-  id             String      @id @default(cuid())
-  attemptId      String
-  attempt        ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
-  questionId     String
-  selectedAnswer String
-  revision       Int         @default(1)
-  syncStatus     String      @default("SYNCED")
-  savedAt        DateTime    @updatedAt
-  createdAt      DateTime    @default(now())
+  id                 String      @id @default(cuid())
+  attemptId          String
+  attempt            ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  questionId         String
+  selectedAnswer     String
+  revision           Int         @default(1)
+  syncStatus         String      @default("SYNCED")
+  savedAt            DateTime    @updatedAt
+  createdAt          DateTime    @default(now())
+  codingPassedCount  Int?
+  codingTotalCount   Int?
+  codingEvaluatedAt  DateTime?
 
   @@unique([attemptId, questionId])
   @@index([attemptId])
@@ -331,6 +336,7 @@ model ExamAttempt {
 
   answerRecords         ExamAnswer[]
   deadlineJob           AttemptDeadlineJob?
+  codingEvaluationJob   CodingEvaluationJob?
   administrativeActions AttemptAdministrativeAction[]
 
   @@unique([examId, userId, attemptNumber])
@@ -421,6 +427,26 @@ model AttemptDeadlineJob {
   completedAt DateTime?
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
+
+  @@index([status, runAt])
+  @@index([status, lockedAt])
+}
+
+model CodingEvaluationJob {
+  id                 String      @id @default(cuid())
+  attemptId          String      @unique
+  attempt            ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  runAt              DateTime    @default(now())
+  status             String      @default("PENDING")
+  totalQuestions     Int         @default(0)
+  evaluatedQuestions Int         @default(0)
+  attempts           Int         @default(0)
+  lockedAt           DateTime?
+  lockedBy           String?
+  lastError          String?
+  completedAt        DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
 
   @@index([status, runAt])
   @@index([status, lockedAt])

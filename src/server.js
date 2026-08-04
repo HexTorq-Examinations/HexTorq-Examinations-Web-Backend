@@ -2,6 +2,7 @@ require('dotenv').config();
 const app = require('./app');
 const { startDeadlineWorker } = require('./workers/deadlineWorker');
 const { startBackupWorker } = require('./workers/backupWorker');
+const { startCodingEvalWorker } = require('./workers/codingEvalWorker');
 const { startLiveMonitorSocket } = require('./realtime/liveMonitorSocket');
 
 const PORT = process.env.PORT || 4000;
@@ -25,11 +26,18 @@ const backupWorker = process.env.BACKUP_WORKER_MODE === 'external'
   : startBackupWorker({
       pollIntervalMs: Number(process.env.BACKUP_POLL_INTERVAL_MS) || 15 * 60 * 1000,
     });
+const codingEvalWorker = process.env.CODING_EVAL_WORKER_MODE === 'external'
+  ? null
+  : startCodingEvalWorker({
+      pollIntervalMs: Number(process.env.CODING_EVAL_POLL_INTERVAL_MS) || 5000,
+      batchSize: Number(process.env.CODING_EVAL_BATCH_SIZE) || 10,
+    });
 
 const shutdown = () => {
   liveMonitorSocket?.close();
   deadlineWorker?.stop();
   backupWorker?.stop();
+  codingEvalWorker?.stop();
   server.close(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
