@@ -14,12 +14,14 @@ const mappingDeadline = (mapping, profile) => new Date(
 //   1. A still-active attempt may already be capped by its fixed per-student
 //      exam-duration window, which nothing else ever revisits — this pushes
 //      expiresAt out directly instead of waiting for the student's next request.
-//   2. A student who already finished — voluntarily or via auto-submit, at the
-//      OLD deadline — gets reopened if the NEW deadline is still in the future,
-//      so "give everyone more time" actually means more time, not just for
-//      whoever happened to still be typing when the window changed.
-// TERMINATED attempts (violations) are deliberately left alone — that's a
-// disciplinary outcome, not a scheduling one, and must not be silently undone.
+//   2. A student who was auto-submitted at the OLD deadline gets reopened if
+//      the NEW deadline is still in the future — the system cut them off
+//      while they were still working, so more time should mean more time.
+// A VOLUNTARY submit is never reopened here — a student who finished early
+// and chose to stop doesn't get a second pass just because the schedule
+// changed later (they could otherwise submit fast, go compare answers, and
+// come back to fix them). TERMINATED attempts (violations) are also left
+// alone — that's a disciplinary outcome, not a scheduling one.
 const extendAttemptsForMapping = async (mapping) => {
   const students = await prisma.studentProfile.findMany({ where: { classId: mapping.classId } });
   const now = new Date();
@@ -46,7 +48,9 @@ const extendAttemptsForMapping = async (mapping) => {
       continue;
     }
 
-    // COMPLETED: only reopen if there's genuinely more time under the new window.
+    // COMPLETED: only reopen an auto-submitted attempt, and only if there's
+    // genuinely more time under the new window. A voluntary submit stays final.
+    if (!attempt.autoSubmitted) continue;
     if (deadline.getTime() <= now.getTime()) continue;
     await prisma.$transaction([
       prisma.examAttempt.update({ where: { id: attempt.id }, data: { status: 'IN_PROGRESS', endedAt: null, expiresAt: deadline } }),

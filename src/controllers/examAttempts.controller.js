@@ -126,9 +126,15 @@ const completeFinalizingAttempt = async (attemptId, finalStatus, endedAt) => {
   // FINALIZING state, so this is a stable server-side snapshot for scoring.
   const score = await calculateScore(frozenAttempt);
   const resolvedFinalStatus = resolveFinalStatus(frozenAttempt, finalStatus);
+  // A submit that lands at or after the deadline was forced by the system —
+  // whether that's the worker, an inline expiry check, or a client request
+  // that simply arrived late — never a considered choice to stop early.
+  // Only this case is eligible to be reopened later; a genuine voluntary
+  // submit while time remained must stay final.
+  const autoSubmitted = !frozenAttempt.expiresAt || endedAt.getTime() >= frozenAttempt.expiresAt.getTime();
   const completed = await prisma.examAttempt.updateMany({
     where: { id: attemptId, status: 'FINALIZING' },
-    data: { status: resolvedFinalStatus, endedAt, score },
+    data: { status: resolvedFinalStatus, endedAt, score, autoSubmitted },
   });
   if (completed.count > 0) {
     await ensurePendingResult(frozenAttempt.examId);
