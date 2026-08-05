@@ -6,6 +6,7 @@ const { parseStudentsWorkbook, generateTemplateBuffer } = require('../utils/stud
 const { assertOwnedClass } = require('./classes.controller');
 const { createPasswordResetToken } = require('../utils/authTokens');
 const { sendPasswordResetEmail } = require('../utils/mailer');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const DEFAULT_PASSWORD = 'password123';
 
@@ -48,6 +49,31 @@ const list = asyncHandler(async (req, res) => {
     orderBy: { createdAt: 'desc' },
   });
   res.json(students.map(toPublic));
+});
+
+const STUDENT_EXPORT_COLUMNS = ['Register Number', 'Name', 'Email', 'Phone', 'Status', 'Extra Time (min)', 'Accessibility Notes'];
+
+const exportStudents = asyncHandler(async (req, res) => {
+  const { classId } = req.query;
+  if (!classId) throw new ApiError(400, 'classId query param is required');
+  await assertOwnedClass(classId, req.user.organizationId);
+
+  const students = await prisma.user.findMany({
+    where: { role: 'STUDENT', studentProfile: { classId } },
+    include: { studentProfile: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  const rows = students.map((u) => ({
+    'Register Number': u.studentProfile?.registerNumber || '',
+    'Name': u.name,
+    'Email': u.email,
+    'Phone': u.phone || '',
+    'Status': u.status,
+    'Extra Time (min)': u.studentProfile?.extraTimeMinutes || 0,
+    'Accessibility Notes': u.studentProfile?.accessibilityNotes || '',
+  }));
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: STUDENT_EXPORT_COLUMNS, requestedColumns, format, filename: 'students' });
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -251,4 +277,4 @@ const downloadTemplate = asyncHandler(async (req, res) => {
   res.send(buffer);
 });
 
-module.exports = { list, create, update, remove, sendPasswordReset, importFromFile, downloadTemplate };
+module.exports = { list, create, update, remove, sendPasswordReset, importFromFile, downloadTemplate, exportStudents };

@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(authenticate, authorize('SUPER_ADMIN'));
 
 router.get('/', ctrl.list);
+router.get('/export', ctrl.exportOrganizations);
 router.post('/', ctrl.create);
 router.patch('/:id', ctrl.update);
 router.delete('/:id', ctrl.remove);

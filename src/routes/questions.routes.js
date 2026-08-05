@@ -9,6 +9,7 @@ const router = express.Router({ mergeParams: true });
 router.use(authenticate, authorize('SUPER_ADMIN', 'ADMIN'));
 
 router.get('/', ctrl.list);
+router.get('/export', ctrl.exportQuestions);
 router.get('/template', ctrl.downloadTemplate);
 router.post('/', ctrl.create);
 router.post('/bulk', ctrl.bulkCreate);

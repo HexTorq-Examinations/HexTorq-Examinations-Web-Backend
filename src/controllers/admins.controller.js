@@ -4,6 +4,7 @@ const prisma = require('../lib/prisma');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { sendAdminActivationEmail } = require('../utils/mailer');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const DEFAULT_PASSWORD = 'password123';
 
@@ -30,6 +31,28 @@ const list = asyncHandler(async (req, res) => {
     orderBy: { createdAt: 'desc' },
   });
   res.json(admins.map(toPublic));
+});
+
+const ADMIN_EXPORT_COLUMNS = ['Name', 'Employee ID', 'Email', 'Phone', 'Role', 'Organization', 'Status', 'Last Login'];
+
+const exportAdmins = asyncHandler(async (req, res) => {
+  const admins = await prisma.user.findMany({
+    where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+    include: { organization: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  const rows = admins.map((u) => ({
+    'Name': u.name,
+    'Employee ID': u.employeeId || '',
+    'Email': u.email,
+    'Phone': u.phone || '',
+    'Role': roleFromDb(u.role),
+    'Organization': u.organization?.name || '',
+    'Status': u.status,
+    'Last Login': u.lastLoginAt ? u.lastLoginAt.toISOString() : 'Never',
+  }));
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: ADMIN_EXPORT_COLUMNS, requestedColumns, format, filename: 'admins' });
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -136,4 +159,4 @@ const remove = asyncHandler(async (req, res) => {
   res.json({ success: true });
 });
 
-module.exports = { list, create, update, remove, setPassword };
+module.exports = { list, create, update, remove, setPassword, exportAdmins };

@@ -3,6 +3,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { parseQuestionsWorkbook, generateTemplateBuffer } = require('../utils/questionImport');
 const { repairQuestionOptions } = require('../utils/questionOptionRepair');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const toPublic = (q) => ({
   id: q.id,
@@ -110,6 +111,26 @@ const list = asyncHandler(async (req, res) => {
   await assertOwnedExam(examId, req.user.organizationId);
   const questions = await prisma.question.findMany({ where: { examId }, orderBy: { createdAt: 'desc' } });
   res.json(questions.map(toPublic));
+});
+
+const QUESTION_EXPORT_COLUMNS = ['Question', 'Type', 'Subject', 'Difficulty', 'Marks', 'Options', 'Correct Answer', 'Explanation'];
+
+const exportQuestions = asyncHandler(async (req, res) => {
+  const { examId } = req.params;
+  await assertOwnedExam(examId, req.user.organizationId);
+  const questions = await prisma.question.findMany({ where: { examId }, orderBy: { createdAt: 'desc' } });
+  const rows = questions.map(toPublic).map((q) => ({
+    'Question': q.text,
+    'Type': q.type,
+    'Subject': q.subject,
+    'Difficulty': q.difficulty,
+    'Marks': q.marks,
+    'Options': (q.options || []).join('; '),
+    'Correct Answer': q.type === 'Descriptive' || q.type === 'Coding' ? '' : (q.options?.[q.correctAnswer] ?? ''),
+    'Explanation': q.explanation || '',
+  }));
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: QUESTION_EXPORT_COLUMNS, requestedColumns, format, filename: 'questions' });
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -221,4 +242,4 @@ const downloadTemplate = asyncHandler(async (req, res) => {
   res.send(buffer);
 });
 
-module.exports = { list, create, bulkCreate, update, remove, importFromFile, downloadTemplate, validateQuestion };
+module.exports = { list, create, bulkCreate, update, remove, importFromFile, downloadTemplate, validateQuestion, exportQuestions };

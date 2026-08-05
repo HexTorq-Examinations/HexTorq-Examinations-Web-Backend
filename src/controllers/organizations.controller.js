@@ -5,6 +5,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { sendAdminActivationEmail } = require('../utils/mailer');
 const { DateTime } = require('luxon');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const validateTimezone = (timezone) => {
   const value = timezone || 'Asia/Kolkata';
@@ -29,6 +30,41 @@ const list = asyncHandler(async (req, res) => {
     studentsCount: o._count.users,
     createdAt: o.createdAt,
   })));
+});
+
+const ORG_EXPORT_COLUMNS = ['Name', 'Code', 'Domain', 'Admin Email', 'Status', 'Plan', 'Timezone', 'Admins', 'Students'];
+
+const exportOrganizations = asyncHandler(async (req, res) => {
+  const organizations = await prisma.organization.findMany({
+    orderBy: { createdAt: 'desc' },
+    include: {
+      _count: {
+        select: {
+          users: { where: { role: 'STUDENT' } },
+        },
+      },
+    },
+  });
+  const adminCounts = await prisma.user.groupBy({
+    by: ['organizationId'],
+    where: { role: 'ADMIN', organizationId: { in: organizations.map((o) => o.id) } },
+    _count: { _all: true },
+  });
+  const adminCountByOrg = Object.fromEntries(adminCounts.map((row) => [row.organizationId, row._count._all]));
+
+  const rows = organizations.map((o) => ({
+    'Name': o.name,
+    'Code': o.code,
+    'Domain': o.domain || '',
+    'Admin Email': o.adminEmail,
+    'Status': o.status,
+    'Plan': o.plan,
+    'Timezone': o.timezone,
+    'Admins': adminCountByOrg[o.id] || 0,
+    'Students': o._count.users,
+  }));
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: ORG_EXPORT_COLUMNS, requestedColumns, format, filename: 'organizations' });
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -90,4 +126,4 @@ const remove = asyncHandler(async (req, res) => {
   res.json({ success: true });
 });
 
-module.exports = { list, create, update, remove };
+module.exports = { list, create, update, remove, exportOrganizations };

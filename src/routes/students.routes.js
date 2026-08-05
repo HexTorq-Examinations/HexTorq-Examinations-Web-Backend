@@ -8,6 +8,7 @@ const router = express.Router();
 router.use(authenticate, authorize('SUPER_ADMIN', 'ADMIN'));
 
 router.get('/', ctrl.list);
+router.get('/export', ctrl.exportStudents);
 router.get('/template', ctrl.downloadTemplate);
 router.post('/', ctrl.create);
 router.post('/import', uploadQuestionsFile.single('file'), ctrl.importFromFile);

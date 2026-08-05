@@ -6,6 +6,7 @@ const { ensureClassGroupConversation, postSystemMessage } = require('./messaging
 const { DateTime } = require('luxon');
 const { getResolvedSettingsForUser } = require('../utils/platformSettings');
 const { extendAttemptsForMapping } = require('../services/attemptDeadlineSync');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const toPublic = (m) => {
   const start = DateTime.fromJSDate(m.startAt, { zone: 'utc' }).setZone(m.timezone);
@@ -95,6 +96,44 @@ const list = asyncHandler(async (req, res) => {
     orderBy: { startAt: 'asc' },
   });
   res.json(mappings.map(toPublic));
+});
+
+const MAPPING_EXPORT_COLUMNS = ['Exam', 'Class', 'Date', 'Start Time', 'End Time', 'Timezone', 'Hall', 'Status', 'Grace (min)'];
+
+const exportMappings = asyncHandler(async (req, res) => {
+  const { examId, classId } = req.query;
+  const where = {};
+  if (req.user.role === 'ADMIN' && req.user.organizationId) {
+    where.exam = { organizationId: req.user.organizationId };
+  }
+  if (examId) {
+    await assertOwnedExam(examId, req.user.organizationId);
+    where.examId = examId;
+  }
+  if (classId) {
+    await assertOwnedClass(classId, req.user.organizationId);
+    where.classId = classId;
+  }
+
+  const mappings = await prisma.examMapping.findMany({
+    where,
+    include: { exam: { include: { _count: { select: { questions: true } } } }, class: true },
+    orderBy: { startAt: 'asc' },
+  }).then((rows) => rows.map(toPublic));
+
+  const rows = mappings.map((m) => ({
+    'Exam': m.examTitle,
+    'Class': m.className,
+    'Date': m.date,
+    'Start Time': m.startTime,
+    'End Time': m.endTime,
+    'Timezone': m.timezone,
+    'Hall': m.hall,
+    'Status': m.status,
+    'Grace (min)': m.graceMinutes,
+  }));
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: MAPPING_EXPORT_COLUMNS, requestedColumns, format, filename: 'exam-mappings' });
 });
 
 // POST /api/exam-mappings { examId, classId, date, startTime, endTime, hall, status }
@@ -195,4 +234,4 @@ const mine = asyncHandler(async (req, res) => {
   res.json(mappings.map(toPublic));
 });
 
-module.exports = { list, create, update, remove, mine };
+module.exports = { list, create, update, remove, mine, exportMappings };

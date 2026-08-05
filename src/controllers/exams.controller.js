@@ -3,6 +3,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const crypto = require('crypto');
 const { repairQuestionOptions } = require('../utils/questionOptionRepair');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const scopeWhere = (req) => {
   if (req.user.role === 'ADMIN' && req.user.organizationId) {
@@ -49,6 +50,30 @@ const list = asyncHandler(async (req, res) => {
     orderBy: { createdAt: 'desc' },
   });
   res.json(exams.map(toPublic));
+});
+
+const EXAM_EXPORT_COLUMNS = ['Title', 'Subject', 'Status', 'Duration (min)', 'Total Marks', 'Passing Marks', 'Questions', 'Mappings', 'Version', 'Test Exam'];
+
+const exportExams = asyncHandler(async (req, res) => {
+  const exams = await prisma.exam.findMany({
+    where: scopeWhere(req),
+    include: { _count: { select: { questions: true, mappings: true } } },
+    orderBy: { createdAt: 'desc' },
+  });
+  const rows = exams.map((exam) => ({
+    'Title': exam.title,
+    'Subject': exam.subject,
+    'Status': exam.status,
+    'Duration (min)': exam.duration,
+    'Total Marks': exam.totalMarks,
+    'Passing Marks': exam.passingMarks,
+    'Questions': exam._count?.questions ?? 0,
+    'Mappings': exam._count?.mappings ?? 0,
+    'Version': exam.version,
+    'Test Exam': exam.isTestExam ? 'Yes' : 'No',
+  }));
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: EXAM_EXPORT_COLUMNS, requestedColumns, format, filename: 'exams' });
 });
 
 const buildData = (body, req) => ({
@@ -211,4 +236,4 @@ const duplicate = asyncHandler(async (req, res) => {
   res.status(201).json(toPublic(copy));
 });
 
-module.exports = { list, create, update, remove, preview, duplicate };
+module.exports = { list, create, update, remove, preview, duplicate, exportExams, EXAM_EXPORT_COLUMNS };

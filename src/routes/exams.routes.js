@@ -24,6 +24,7 @@ router.post('/:id/submit', authorize('STUDENT'), attemptCtrl.submitAttempt);
 
 // Exam management (admin / super admin)
 router.get('/', authorize('SUPER_ADMIN', 'ADMIN'), ctrl.list);
+router.get('/export', authorize('SUPER_ADMIN', 'ADMIN'), ctrl.exportExams);
 router.get('/:id/preview', authorize('SUPER_ADMIN', 'ADMIN'), ctrl.preview);
 router.post('/', authorize('SUPER_ADMIN', 'ADMIN'), ctrl.create);
 router.post('/:id/duplicate', authorize('SUPER_ADMIN', 'ADMIN'), ctrl.duplicate);
