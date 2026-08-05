@@ -4,6 +4,7 @@ const ApiError = require('../utils/ApiError');
 const PDFDocument = require('pdfkit');
 const { answersMatch, scoreAttemptSnapshot } = require('../utils/scoring');
 const { ensureClassGroupConversation, postSystemMessage } = require('./messaging.controller');
+const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 
 const scopeWhere = (req) => {
   if (req.user.role === 'ADMIN' && req.user.organizationId) {
@@ -117,6 +118,46 @@ const list = asyncHandler(async (req, res) => {
     orderBy: { id: 'desc' },
   });
   res.json(results.map(toPublic));
+});
+
+const RESULT_EXPORT_COLUMNS = ['Exam Name', 'Candidates', 'Date Published', 'Status', 'Avg Score %', 'Pass Rate %'];
+
+const exportResults = asyncHandler(async (req, res) => {
+  await syncResultsFromAttempts(req);
+  const results = await prisma.result.findMany({
+    where: { ...scopeWhere(req), exam: { ...(scopeWhere(req).exam || {}), isTestExam: false } },
+    include: {
+      exam: {
+        include: {
+          mappings: { include: { class: { include: { _count: { select: { students: true } } } } }, orderBy: { startAt: 'asc' } },
+          attempts: { include: { user: { include: { studentProfile: true } } } },
+          _count: { select: { attempts: { where: { status: 'IN_PROGRESS' } } } },
+        },
+      },
+    },
+    orderBy: { id: 'desc' },
+  }).then((rows) => rows.map(toPublic));
+
+  const rows = results.map((r) => {
+    const summaries = r.mappingSummaries || [];
+    const evaluatedTotal = summaries.reduce((sum, m) => sum + m.evaluated, 0);
+    const avgScore = evaluatedTotal
+      ? Math.round(summaries.reduce((sum, m) => sum + m.averageScorePercent * m.evaluated, 0) / evaluatedTotal)
+      : 0;
+    const passRate = evaluatedTotal
+      ? Math.round((summaries.reduce((sum, m) => sum + (m.passRate / 100) * m.evaluated, 0) / evaluatedTotal) * 1000) / 10
+      : 0;
+    return {
+      'Exam Name': r.examName,
+      'Candidates': r.totalStudents,
+      'Date Published': r.publishedDate || '',
+      'Status': r.status,
+      'Avg Score %': evaluatedTotal ? avgScore : '',
+      'Pass Rate %': evaluatedTotal ? passRate : '',
+    };
+  });
+  const { format, requestedColumns } = parseExportQuery(req);
+  await sendTabularExport(res, { rows, allColumns: RESULT_EXPORT_COLUMNS, requestedColumns, format, filename: 'results' });
 });
 
 const publish = asyncHandler(async (req, res) => {
@@ -799,4 +840,4 @@ const analytics = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { list, publish, analytics, buildLiveMonitorPayload, buildLiveLoginsPayload, liveMonitor, liveLogins, listAttempts, attemptDetail, manualEvaluate, regrade, extendAttempt, resetAttempt, exportCsv, exportMappingCsv, exportDetailedCsv, exportAllCsv, attemptPdf, attemptResponsePdf };
+module.exports = { list, publish, analytics, buildLiveMonitorPayload, buildLiveLoginsPayload, liveMonitor, liveLogins, listAttempts, attemptDetail, manualEvaluate, regrade, extendAttempt, resetAttempt, exportCsv, exportMappingCsv, exportDetailedCsv, exportAllCsv, exportResults, attemptPdf, attemptResponsePdf };

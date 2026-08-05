@@ -11,6 +11,7 @@ router.get('/', ctrl.list);
 router.get('/analytics', ctrl.analytics);
 router.get('/reports/:type', reportsCtrl.generate);
 router.get('/export/all.csv', ctrl.exportAllCsv);
+router.get('/export', ctrl.exportResults);
 router.get('/export/mapping/:mappingId.csv', ctrl.exportMappingCsv);
 router.get('/live', ctrl.liveMonitor);
 router.get('/live-logins', ctrl.liveLogins);
