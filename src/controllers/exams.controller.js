@@ -201,8 +201,8 @@ const duplicate = asyncHandler(async (req, res) => {
       isTestExam: source.isTestExam,
       organizationId: source.organizationId,
       questions: {
-        create: source.questions.map(({ text, subject, type, difficulty, marks, options, correctAnswer, explanation }) => ({
-          text, subject, type, difficulty, marks, options: repairQuestionOptions(options).options, correctAnswer, explanation,
+        create: source.questions.map(({ text, subject, type, difficulty, marks, options, correctAnswer, explanation, starterCode, testCases }) => ({
+          text, subject, type, difficulty, marks, options: repairQuestionOptions(options).options, correctAnswer, explanation, starterCode, testCases: testCases ?? undefined,
         })),
       },
     },

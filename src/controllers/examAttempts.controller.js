@@ -8,6 +8,7 @@ const { getResolvedSettings } = require('../utils/platformSettings');
 const { repairQuestionOptions } = require('../utils/questionOptionRepair');
 const { runJavaBatch } = require('../utils/codeExecution');
 const { enqueueCodingEvaluationJob } = require('../services/codingEvaluation');
+const { mappingDeadline } = require('../services/attemptDeadlineSync');
 
 // Unbiased Fisher-Yates shuffle. Never mutates the input array.
 const shuffle = (arr) => {
@@ -220,10 +221,6 @@ const finalizeIfExpired = async (attempt) => {
   if (!attempt?.expiresAt || attempt.expiresAt.getTime() > Date.now()) return null;
   return finalizeAttempt(attempt, 'COMPLETED', attempt.expiresAt);
 };
-
-const mappingDeadline = (mapping, profile) => new Date(
-  mapping.endAt.getTime() + (mapping.graceMinutes + Math.max(0, profile.extraTimeMinutes || 0)) * 60 * 1000
-);
 
 const syncActiveAttemptDeadline = async (attempt, mapping, profile) => {
   if (!attempt || attempt.status !== 'IN_PROGRESS') return attempt;
@@ -707,6 +704,7 @@ const myHistory = asyncHandler(async (req, res) => {
       examId: a.examId,
       examTitle: a.exam.title,
       examSubject: a.exam.subject,
+      examDuration: a.exam.duration,
       totalMarks: a.exam.totalMarks,
       isTestExam: a.exam.isTestExam,
       status: a.status,
