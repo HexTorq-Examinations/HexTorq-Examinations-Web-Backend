@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const { WebSocket, WebSocketServer } = require('ws');
+const { Server } = require('socket.io');
 const prisma = require('../lib/prisma');
 const logger = require('../lib/logger');
 const ApiError = require('../utils/ApiError');
@@ -15,9 +15,7 @@ const parseAllowedOrigins = () => {
     .filter(Boolean);
 };
 
-const authenticateSocket = async (request) => {
-  const url = new URL(request.url, 'http://localhost');
-  const token = url.searchParams.get('token');
+const authenticateSocket = async (token) => {
   if (!token) throw new ApiError(401, 'Authentication token missing');
 
   const payload = jwt.verify(token, process.env.JWT_SECRET);
@@ -40,49 +38,33 @@ const authenticateSocket = async (request) => {
   return user;
 };
 
-const sendJson = (socket, payload) => {
-  if (socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify(payload));
-  }
-};
-
+// socket.io over raw `ws`: it automatically falls back to HTTP long-polling
+// when a native WebSocket upgrade can't complete (some institutional/
+// corporate networks block the Upgrade handshake specifically while
+// allowing plain HTTPS through) — polling looks like ordinary AJAX to
+// that kind of middlebox, so it gets through where a raw WS attempt didn't.
 const startLiveMonitorSocket = (server) => {
   const allowedOrigins = parseAllowedOrigins();
-  const wss = new WebSocketServer({
-    noServer: true,
+  const corsOrigin = allowedOrigins.includes('*') ? true : allowedOrigins;
+
+  const io = new Server(server, {
     path: '/ws/live-monitor',
-    // Some middleboxes/proxies mishandle permessage-deflate extension
-    // negotiation during the handshake and silently drop the connection.
-    // Not offering it server-side means well-behaved clients never request
-    // it, sidestepping that class of bug entirely.
+    cors: { origin: corsOrigin, credentials: true },
     perMessageDeflate: false,
   });
 
-  server.on('upgrade', async (request, socket, head) => {
-    const url = new URL(request.url, 'http://localhost');
-    if (url.pathname !== '/ws/live-monitor') return;
-
-    const origin = request.headers.origin;
-    if (origin && !allowedOrigins.includes('*') && !allowedOrigins.includes(origin)) {
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-
+  io.use(async (socket, next) => {
     try {
-      const user = await authenticateSocket(request);
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        ws.user = user;
-        wss.emit('connection', ws, request);
-      });
+      const token = socket.handshake.query?.token;
+      socket.data.user = await authenticateSocket(Array.isArray(token) ? token[0] : token);
+      next();
     } catch (error) {
-      const statusCode = error.statusCode || 401;
-      socket.write(`HTTP/1.1 ${statusCode} Unauthorized\r\n\r\n`);
-      socket.destroy();
+      next(error instanceof ApiError ? error : new ApiError(401, 'Authentication failed'));
     }
   });
 
-  wss.on('connection', (ws) => {
+  io.on('connection', (socket) => {
+    const user = socket.data.user;
     let mode = 'both';
     let interval = null;
 
@@ -91,18 +73,17 @@ const startLiveMonitorSocket = (server) => {
         const includeExams = mode === 'both' || mode === 'exams';
         const includeLogins = mode === 'both' || mode === 'logins';
         const [live, logins] = await Promise.all([
-          includeExams ? buildLiveMonitorPayload(ws.user) : Promise.resolve(undefined),
-          includeLogins ? buildLiveLoginsPayload(ws.user) : Promise.resolve(undefined),
+          includeExams ? buildLiveMonitorPayload(user) : Promise.resolve(undefined),
+          includeLogins ? buildLiveLoginsPayload(user) : Promise.resolve(undefined),
         ]);
-        sendJson(ws, {
-          type: 'live-monitor:update',
+        socket.emit('live-monitor:update', {
           serverNow: new Date().toISOString(),
           ...(live ? { live } : {}),
           ...(logins ? { logins } : {}),
         });
       } catch (error) {
-        logger.warn({ err: error, userId: ws.user?.id }, 'live monitor websocket publish failed');
-        sendJson(ws, { type: 'live-monitor:error', message: 'Unable to refresh live monitor data' });
+        logger.warn({ err: error, userId: user?.id }, 'live monitor socket publish failed');
+        socket.emit('live-monitor:error', { message: 'Unable to refresh live monitor data' });
       }
     };
 
@@ -111,26 +92,19 @@ const startLiveMonitorSocket = (server) => {
       interval = setInterval(publish, Number(process.env.LIVE_MONITOR_WS_INTERVAL_MS) || 2000);
     };
 
-    ws.on('message', (raw) => {
-      try {
-        const message = JSON.parse(raw.toString());
-        if (message?.type === 'live-monitor:subscribe') {
-          mode = ['exams', 'logins', 'both'].includes(message.mode) ? message.mode : 'both';
-          publish();
-        }
-      } catch {
-        // Ignore malformed client messages; the scheduled stream continues.
-      }
+    socket.on('live-monitor:subscribe', (message) => {
+      mode = ['exams', 'logins', 'both'].includes(message?.mode) ? message.mode : 'both';
+      publish();
     });
 
-    ws.on('close', () => clearInterval(interval));
-    sendJson(ws, { type: 'live-monitor:connected', serverNow: new Date().toISOString() });
+    socket.on('disconnect', () => clearInterval(interval));
+    socket.emit('live-monitor:connected', { serverNow: new Date().toISOString() });
     publish();
     schedule();
   });
 
   return {
-    close: () => wss.close(),
+    close: () => io.close(),
   };
 };
 
