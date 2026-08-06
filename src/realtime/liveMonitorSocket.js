@@ -97,6 +97,12 @@ const startLiveMonitorSocket = (server) => {
       publish();
     });
 
+    // Acknowledgement round-trip for the client's own latency measurement —
+    // just echoes back immediately, no work done.
+    socket.on('live-monitor:ping', (_message, callback) => {
+      if (typeof callback === 'function') callback({ serverNow: new Date().toISOString() });
+    });
+
     socket.on('disconnect', () => clearInterval(interval));
     socket.emit('live-monitor:connected', { serverNow: new Date().toISOString() });
     publish();
