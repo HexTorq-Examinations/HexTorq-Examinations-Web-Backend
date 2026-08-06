@@ -51,6 +51,11 @@ const startLiveMonitorSocket = (server) => {
   const wss = new WebSocketServer({
     noServer: true,
     path: '/ws/live-monitor',
+    // Some middleboxes/proxies mishandle permessage-deflate extension
+    // negotiation during the handshake and silently drop the connection.
+    // Not offering it server-side means well-behaved clients never request
+    // it, sidestepping that class of bug entirely.
+    perMessageDeflate: false,
   });
 
   server.on('upgrade', async (request, socket, head) => {
