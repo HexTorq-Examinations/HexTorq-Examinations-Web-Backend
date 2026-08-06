@@ -29,6 +29,12 @@ const authenticate = async (req, res, next) => {
     assertSessionWithinTimeout({ user, settings });
     assertIpAllowed({ req, settings, user });
 
+    // Throttled, fire-and-forget — reflects genuinely recent activity for the
+    // live monitor's "logged in" filter without writing on every request.
+    if (!user.lastActiveAt || Date.now() - user.lastActiveAt.getTime() > 60_000) {
+      prisma.user.update({ where: { id: user.id }, data: { lastActiveAt: new Date() } }).catch(() => {});
+    }
+
     req.user = user;
     next();
   } catch (err) {

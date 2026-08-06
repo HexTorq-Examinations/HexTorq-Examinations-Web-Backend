@@ -355,15 +355,22 @@ const buildLiveLoginsPayload = async (user) => {
   const classrooms = classes.map((cls) => {
     const students = cls.students.map((profile) => {
       const activeSessions = profile.user.refreshTokens || [];
+      // A non-expired session token can be valid for weeks — "logged in" here
+      // means genuinely recent activity (throttled-updated on every
+      // authenticated request), not just "hasn't logged out".
+      const recentlyActive = profile.user.lastActiveAt
+        ? now.getTime() - profile.user.lastActiveAt.getTime() <= 5 * 60 * 1000
+        : false;
       return {
         userId: profile.userId,
         registerNumber: profile.registerNumber,
         name: profile.user.name,
         email: profile.user.email,
         status: profile.user.status,
-        isLoggedIn: activeSessions.length > 0,
+        isLoggedIn: activeSessions.length > 0 && recentlyActive,
         activeSessionCount: activeSessions.length,
         lastLoginAt: profile.user.lastLoginAt?.toISOString?.() || null,
+        lastActiveAt: profile.user.lastActiveAt?.toISOString?.() || null,
         currentSessionStartedAt: activeSessions[0]?.createdAt?.toISOString?.() || null,
         sessionExpiresAt: activeSessions[0]?.expiresAt?.toISOString?.() || null,
       };

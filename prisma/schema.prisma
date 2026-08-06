@@ -54,6 +54,11 @@ model User {
   organizationId   String?
   organization     Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   lastLoginAt      DateTime?
+  // Updated (throttled) on every authenticated request — unlike lastLoginAt
+  // (set once, at login) this reflects genuinely recent activity, so "logged
+  // in" in the live monitor can mean "active in the last 5 minutes" instead
+  // of "has a non-expired session token", which can be valid for weeks.
+  lastActiveAt     DateTime?
   resetToken       String?
   resetTokenExpiry DateTime?
   createdAt        DateTime      @default(now())
