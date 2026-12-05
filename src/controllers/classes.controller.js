@@ -34,6 +34,31 @@ const list = asyncHandler(async (req, res) => {
   res.json(classes.map(toPublic));
 });
 
+const get = asyncHandler(async (req, res) => {
+  const cls = await prisma.class.findUnique({
+    where: { id: req.params.id },
+    include: {
+      _count: { select: { students: true } },
+      department: { include: { school: { include: { batch: true } } } },
+    },
+  });
+  if (!cls || (req.user.organizationId && cls.department.school.batch.organizationId !== req.user.organizationId)) {
+    throw new ApiError(404, 'Class not found');
+  }
+  res.json({
+    ...toPublic(cls),
+    department: {
+      id: cls.department.id,
+      name: cls.department.name,
+      school: {
+        id: cls.department.school.id,
+        name: cls.department.school.name,
+        batch: { id: cls.department.school.batch.id, name: cls.department.school.batch.name },
+      },
+    },
+  });
+});
+
 const create = asyncHandler(async (req, res) => {
   const { name, departmentId } = req.body;
   if (!name || !departmentId) throw new ApiError(400, 'name and departmentId are required');
@@ -85,4 +110,4 @@ const remove = asyncHandler(async (req, res) => {
   res.json({ success: true });
 });
 
-module.exports = { list, create, update, remove, assertOwnedClass, deleteStudentsInClasses };
+module.exports = { list, get, create, update, remove, assertOwnedClass, deleteStudentsInClasses };
