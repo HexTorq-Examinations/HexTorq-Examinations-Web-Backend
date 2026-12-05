@@ -2,9 +2,15 @@ const prisma = require('../lib/prisma');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 
+const normalizeYearOfStudy = (value) => {
+  const year = Number(value);
+  return Number.isInteger(year) ? year : null;
+};
+
 const toPublic = (c) => ({
   id: c.id,
   name: c.name,
+  yearOfStudy: c.yearOfStudy,
   departmentId: c.departmentId,
   createdAt: c.createdAt,
   studentCount: c._count?.students,
@@ -61,10 +67,13 @@ const get = asyncHandler(async (req, res) => {
 
 const create = asyncHandler(async (req, res) => {
   const { name, departmentId } = req.body;
-  if (!name || !departmentId) throw new ApiError(400, 'name and departmentId are required');
+  const yearOfStudy = normalizeYearOfStudy(req.body.yearOfStudy);
+  if (!name || !departmentId || !yearOfStudy || yearOfStudy < 1 || yearOfStudy > 5) {
+    throw new ApiError(400, 'name, departmentId, and a year of study between 1 and 5 are required');
+  }
   await assertOwnedDepartment(departmentId, req.user.organizationId);
 
-  const cls = await prisma.class.create({ data: { name, departmentId }, include: { _count: { select: { students: true } } } });
+  const cls = await prisma.class.create({ data: { name, departmentId, yearOfStudy }, include: { _count: { select: { students: true } } } });
   res.status(201).json(toPublic(cls));
 });
 
@@ -82,8 +91,12 @@ const assertOwnedClass = async (id, organizationId) => {
 const update = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { name } = req.body;
+  const yearOfStudy = normalizeYearOfStudy(req.body.yearOfStudy);
+  if (!name || !yearOfStudy || yearOfStudy < 1 || yearOfStudy > 5) {
+    throw new ApiError(400, 'name and a year of study between 1 and 5 are required');
+  }
   await assertOwnedClass(id, req.user.organizationId);
-  const cls = await prisma.class.update({ where: { id }, data: { name }, include: { _count: { select: { students: true } } } });
+  const cls = await prisma.class.update({ where: { id }, data: { name, yearOfStudy }, include: { _count: { select: { students: true } } } });
   res.json(toPublic(cls));
 });
 

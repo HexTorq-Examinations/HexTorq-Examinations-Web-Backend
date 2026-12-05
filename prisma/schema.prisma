@@ -176,6 +176,7 @@ model Department {
 model Class {
   id           String     @id @default(cuid())
   name         String
+  yearOfStudy  Int?
   departmentId String
   department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
   createdAt    DateTime   @default(now())
