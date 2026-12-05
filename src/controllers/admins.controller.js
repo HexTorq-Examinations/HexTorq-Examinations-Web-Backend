@@ -5,6 +5,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { sendAdminActivationEmail } = require('../utils/mailer');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
+const { parseListQuery, paginated } = require('../utils/listQuery');
 
 const DEFAULT_PASSWORD = 'password123';
 
@@ -25,12 +26,22 @@ const toPublic = (u) => ({
 });
 
 const list = asyncHandler(async (req, res) => {
-  const admins = await prisma.user.findMany({
-    where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+  const search = String(req.query.search || '').trim();
+  const where = { role: { in: ['ADMIN', 'SUPER_ADMIN'] }, ...(search ? { OR: [{ name: { contains: search, mode: 'insensitive' } }, { email: { contains: search, mode: 'insensitive' } }, { employeeId: { contains: search, mode: 'insensitive' } }] } : {}) };
+  if (req.query.page === undefined && req.query.pageSize === undefined) {
+    const admins = await prisma.user.findMany({ where, include: { organization: true }, orderBy: { createdAt: 'desc' } });
+    return res.json(admins.map(toPublic));
+  }
+  const listQuery = parseListQuery(req.query, { sortable: { name: { name: 'asc' }, employeeId: { employeeId: 'asc' }, email: { email: 'asc' }, role: { role: 'asc' }, status: { status: 'asc' }, lastLogin: { lastLoginAt: 'asc' } } });
+  const field = Object.keys(listQuery.orderBy)[0];
+  listQuery.orderBy = { [field]: listQuery.order };
+  const [admins, total] = await prisma.$transaction([
+    prisma.user.findMany({ where,
     include: { organization: true },
-    orderBy: { createdAt: 'desc' },
-  });
-  res.json(admins.map(toPublic));
+    orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take }),
+    prisma.user.count({ where }),
+  ]);
+  res.json(paginated(admins.map(toPublic), total, listQuery));
 });
 
 const ADMIN_EXPORT_COLUMNS = ['Name', 'Employee ID', 'Email', 'Phone', 'Role', 'Organization', 'Status', 'Last Login'];

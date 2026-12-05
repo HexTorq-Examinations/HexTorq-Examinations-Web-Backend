@@ -9,6 +9,7 @@ const { repairQuestionOptions } = require('../utils/questionOptionRepair');
 const { runJavaBatch } = require('../utils/codeExecution');
 const { enqueueCodingEvaluationJob } = require('../services/codingEvaluation');
 const { mappingDeadline } = require('../services/attemptDeadlineSync');
+const { parseListQuery, paginated, applySortOrder } = require('../utils/listQuery');
 
 // Unbiased Fisher-Yates shuffle. Never mutates the input array.
 const shuffle = (arr) => {
@@ -693,32 +694,139 @@ const submitAttempt = asyncHandler(async (req, res) => {
 // Scores are only ever revealed to the student once the org's Admin has explicitly
 // published the Result for that exam — an unpublished/missing Result row means
 // "Pending Evaluation" and the raw score is withheld entirely, not just hidden in the UI.
-const myHistory = asyncHandler(async (req, res) => {
+const historyEntry = (attempt, publishedExamIds) => {
+  const isPublished = publishedExamIds.has(attempt.examId);
+  return {
+    examId: attempt.examId,
+    examTitle: attempt.exam.title,
+    examSubject: attempt.exam.subject,
+    examDuration: attempt.exam.duration,
+    totalMarks: attempt.exam.totalMarks,
+    isTestExam: attempt.exam.isTestExam,
+    status: attempt.status,
+    resultStatus: isPublished ? 'Published' : 'Pending Evaluation',
+    score: isPublished ? attempt.score : null,
+    date: (attempt.endedAt || attempt.createdAt).getTime(),
+  };
+};
+
+const historySummary = async (userId, excludeTests) => {
   const attempts = await prisma.examAttempt.findMany({
-    where: { userId: req.user.id, status: { in: ['COMPLETED', 'TERMINATED'] } },
-    include: { exam: true },
+    where: {
+      userId,
+      status: { in: ['COMPLETED', 'TERMINATED'] },
+      ...(excludeTests ? { exam: { isTestExam: false } } : {}),
+    },
+    select: {
+      examId: true,
+      score: true,
+      endedAt: true,
+      createdAt: true,
+      exam: { select: { duration: true, totalMarks: true, subject: true } },
+    },
     orderBy: { endedAt: 'desc' },
   });
 
-  const examIds = attempts.map((a) => a.examId);
-  const results = await prisma.result.findMany({ where: { examId: { in: examIds } } });
-  const publishedExamIds = new Set(results.filter((r) => r.status === 'Published').map((r) => r.examId));
+  const examIds = [...new Set(attempts.map((a) => a.examId))];
+  const published = examIds.length
+    ? await prisma.result.findMany({ where: { examId: { in: examIds }, status: 'Published' }, select: { examId: true } })
+    : [];
+  const publishedExamIds = new Set(published.map((r) => r.examId));
+  const subjects = new Map();
+  let totalDurationMinutes = 0;
+  let publishedCount = 0;
+  let pendingCount = 0;
+  let totalObtained = 0;
+  let totalPossible = 0;
+  let bestScorePercent = null;
+  let lastExamAt = null;
 
-  res.json(attempts.map((a) => {
-    const isPublished = publishedExamIds.has(a.examId);
-    return {
-      examId: a.examId,
-      examTitle: a.exam.title,
-      examSubject: a.exam.subject,
-      examDuration: a.exam.duration,
-      totalMarks: a.exam.totalMarks,
-      isTestExam: a.exam.isTestExam,
-      status: a.status,
-      resultStatus: isPublished ? 'Published' : 'Pending Evaluation',
-      score: isPublished ? a.score : null,
-      date: (a.endedAt || a.createdAt).getTime(),
-    };
-  }));
+  for (const attempt of attempts) {
+    totalDurationMinutes += attempt.exam.duration || 0;
+    const at = (attempt.endedAt || attempt.createdAt)?.getTime?.() || null;
+    if (at && (lastExamAt === null || at > lastExamAt)) lastExamAt = at;
+
+    if (!publishedExamIds.has(attempt.examId)) {
+      pendingCount += 1;
+      continue;
+    }
+    publishedCount += 1;
+    const marks = attempt.exam.totalMarks || 0;
+    const score = attempt.score || 0;
+    totalObtained += score;
+    totalPossible += marks;
+    const pct = marks > 0 ? (score / marks) * 100 : 0;
+    if (marks > 0 && (bestScorePercent === null || pct > bestScorePercent)) bestScorePercent = pct;
+
+    const subject = subjects.get(attempt.exam.subject) || { subject: attempt.exam.subject, obtained: 0, total: 0 };
+    subject.obtained += score;
+    subject.total += marks;
+    subjects.set(attempt.exam.subject, subject);
+  }
+
+  return {
+    totalCompleted: attempts.length,
+    totalDurationMinutes,
+    lastExamAt,
+    publishedCount,
+    pendingCount,
+    totalObtained,
+    totalPossible,
+    bestScorePercent,
+    subjects: [...subjects.values()].map((subject) => ({
+      ...subject,
+      percent: subject.total > 0 ? Math.round((subject.obtained / subject.total) * 100) : 0,
+    })),
+    publishedExamIds,
+  };
+};
+
+const myHistory = asyncHandler(async (req, res) => {
+  const excludeTests = req.query.excludeTests === 'true' || req.query.scope === 'results';
+  const summary = await historySummary(req.user.id, excludeTests);
+
+  if (req.query.page === undefined && req.query.pageSize === undefined) {
+    const attempts = await prisma.examAttempt.findMany({
+      where: { userId: req.user.id, status: { in: ['COMPLETED', 'TERMINATED'] }, ...(excludeTests ? { exam: { isTestExam: false } } : {}) },
+      include: { exam: true },
+      orderBy: { endedAt: 'desc' },
+    });
+    return res.json(attempts.map((attempt) => historyEntry(attempt, summary.publishedExamIds)));
+  }
+
+  const search = String(req.query.search || '').trim();
+  const status = ['Published', 'Pending Evaluation'].includes(req.query.status) ? req.query.status : undefined;
+  const attemptStatus = ['COMPLETED', 'TERMINATED'].includes(req.query.attemptStatus) ? req.query.attemptStatus : undefined;
+  const examFilter = {
+    ...(excludeTests ? { isTestExam: false } : {}),
+    ...(search ? { OR: [{ title: { contains: search, mode: 'insensitive' } }, { subject: { contains: search, mode: 'insensitive' } }] } : {}),
+    ...(status === 'Published' ? { results: { some: { status: 'Published' } } } : {}),
+    ...(status === 'Pending Evaluation' ? { results: { none: { status: 'Published' } } } : {}),
+  };
+  const where = {
+    userId: req.user.id,
+    status: attemptStatus || { in: ['COMPLETED', 'TERMINATED'] },
+    ...(Object.keys(examFilter).length ? { exam: examFilter } : {}),
+  };
+  const listQuery = parseListQuery(req.query, {
+    defaultSort: 'date',
+    sortable: {
+      date: { endedAt: 'desc' },
+      examTitle: { exam: { title: 'asc' } },
+      examSubject: { exam: { subject: 'asc' } },
+      examDuration: { exam: { duration: 'asc' } },
+      status: { status: 'asc' },
+      score: { score: 'desc' },
+    },
+  });
+  listQuery.orderBy = applySortOrder(listQuery.orderBy, listQuery.order);
+  const [attempts, total] = await prisma.$transaction([
+    prisma.examAttempt.findMany({ where, include: { exam: true }, orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take }),
+    prisma.examAttempt.count({ where }),
+  ]);
+
+  const { publishedExamIds, ...summaryData } = summary;
+  res.json({ ...paginated(attempts.map((attempt) => historyEntry(attempt, publishedExamIds)), total, listQuery), summary: summaryData });
 });
 
 // Read-only progress snapshot for the Active Exams list — does NOT create an

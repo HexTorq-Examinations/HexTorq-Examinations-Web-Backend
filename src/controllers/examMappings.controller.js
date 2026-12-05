@@ -7,6 +7,7 @@ const { DateTime } = require('luxon');
 const { getResolvedSettingsForUser } = require('../utils/platformSettings');
 const { extendAttemptsForMapping } = require('../services/attemptDeadlineSync');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
+const { parseListQuery, paginated, applySortOrder } = require('../utils/listQuery');
 
 const toPublic = (m) => {
   const start = DateTime.fromJSDate(m.startAt, { zone: 'utc' }).setZone(m.timezone);
@@ -90,12 +91,35 @@ const list = asyncHandler(async (req, res) => {
     where.classId = classId;
   }
 
-  const mappings = await prisma.examMapping.findMany({
-    where,
-    include: { exam: { include: { _count: { select: { questions: true } } } }, class: true },
-    orderBy: { startAt: 'asc' },
+  const include = { exam: { include: { _count: { select: { questions: true } } } }, class: true };
+  if (req.query.page === undefined && req.query.pageSize === undefined) {
+    const mappings = await prisma.examMapping.findMany({ where, include, orderBy: { startAt: 'asc' } });
+    return res.json(mappings.map(toPublic));
+  }
+
+  const search = String(req.query.search || '').trim();
+  const tab = ['active', 'test', 'archived'].includes(req.query.tab) ? req.query.tab : 'active';
+  const now = new Date();
+  const baseExam = where.exam || {};
+  const tabConditions = tab === 'test'
+    ? [{ exam: { ...baseExam, isTestExam: true } }]
+    : tab === 'archived'
+      ? [{ exam: { ...baseExam, isTestExam: false } }, { endAt: { lt: now } }]
+      : [{ exam: { ...baseExam, isTestExam: false } }, { endAt: { gte: now } }];
+  const searchConditions = search ? [{ OR: [{ exam: { ...baseExam, title: { contains: search, mode: 'insensitive' } } }, { class: { name: { contains: search, mode: 'insensitive' } } }, { hall: { contains: search, mode: 'insensitive' } }] }] : [];
+  const pagedWhere = { AND: [...tabConditions, ...searchConditions] };
+  const listQuery = parseListQuery(req.query, {
+    sortable: { examTitle: { exam: { title: 'asc' } }, className: { class: { name: 'asc' } }, date: { startAt: 'asc' }, startTime: { startAt: 'asc' }, hall: { hall: 'asc' }, status: { status: 'asc' } },
   });
-  res.json(mappings.map(toPublic));
+  listQuery.orderBy = applySortOrder(listQuery.orderBy, listQuery.order);
+  const [mappings, total, testCount, archivedCount, activeCount] = await prisma.$transaction([
+    prisma.examMapping.findMany({ where: pagedWhere, include, orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take }),
+    prisma.examMapping.count({ where: pagedWhere }),
+    prisma.examMapping.count({ where: { exam: { ...(where.exam || {}), isTestExam: true } } }),
+    prisma.examMapping.count({ where: { exam: { ...(where.exam || {}), isTestExam: false }, endAt: { lt: now } } }),
+    prisma.examMapping.count({ where: { exam: { ...(where.exam || {}), isTestExam: false }, endAt: { gte: now } } }),
+  ]);
+  res.json({ ...paginated(mappings.map(toPublic), total, listQuery), counts: { active: activeCount, test: testCount, archived: archivedCount } });
 });
 
 const MAPPING_EXPORT_COLUMNS = ['Exam', 'Class', 'Date', 'Start Time', 'End Time', 'Timezone', 'Hall', 'Status', 'Grace (min)'];

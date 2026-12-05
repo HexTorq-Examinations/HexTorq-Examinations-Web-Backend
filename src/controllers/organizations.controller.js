@@ -6,6 +6,7 @@ const ApiError = require('../utils/ApiError');
 const { sendAdminActivationEmail } = require('../utils/mailer');
 const { DateTime } = require('luxon');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
+const { parseListQuery, paginated } = require('../utils/listQuery');
 
 const validateTimezone = (timezone) => {
   const value = timezone || 'Asia/Kolkata';
@@ -14,22 +15,30 @@ const validateTimezone = (timezone) => {
 };
 
 const list = asyncHandler(async (req, res) => {
-  const organizations = await prisma.organization.findMany({
-    orderBy: { createdAt: 'desc' },
+  const search = String(req.query.search || '').trim();
+  const where = search ? { OR: [{ name: { contains: search, mode: 'insensitive' } }, { code: { contains: search, mode: 'insensitive' } }, { domain: { contains: search, mode: 'insensitive' } }] } : {};
+  const withCounts = async (organizations) => {
+    const adminCounts = await prisma.user.groupBy({
+      by: ['organizationId'],
+      where: { role: 'ADMIN', organizationId: { in: organizations.map((o) => o.id) } },
+      _count: { _all: true },
+    });
+    const adminCountByOrg = Object.fromEntries(adminCounts.map((row) => [row.organizationId, row._count._all]));
+    return organizations.map((o) => ({ id: o.id, name: o.name, code: o.code, domain: o.domain, adminEmail: o.adminEmail, status: o.status, plan: o.plan, timezone: o.timezone, studentsCount: o._count.users, adminCount: adminCountByOrg[o.id] || 0, createdAt: o.createdAt }));
+  };
+  if (req.query.page === undefined && req.query.pageSize === undefined) {
+    const organizations = await prisma.organization.findMany({ where, orderBy: { createdAt: 'desc' }, include: { _count: { select: { users: { where: { role: 'STUDENT' } } } } } });
+    return res.json(await withCounts(organizations));
+  }
+  const listQuery = parseListQuery(req.query, { sortable: { name: { name: 'asc' }, code: { code: 'asc' }, status: { status: 'asc' }, timezone: { timezone: 'asc' } } });
+  const field = Object.keys(listQuery.orderBy)[0];
+  listQuery.orderBy = { [field]: listQuery.order };
+  const [organizations, total] = await prisma.$transaction([
+    prisma.organization.findMany({ where, orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take,
     include: { _count: { select: { users: { where: { role: 'STUDENT' } } } } },
-  });
-  res.json(organizations.map((o) => ({
-    id: o.id,
-    name: o.name,
-    code: o.code,
-    domain: o.domain,
-    adminEmail: o.adminEmail,
-    status: o.status,
-    plan: o.plan,
-    timezone: o.timezone,
-    studentsCount: o._count.users,
-    createdAt: o.createdAt,
-  })));
+    }), prisma.organization.count({ where }),
+  ]);
+  res.json(paginated(await withCounts(organizations), total, listQuery));
 });
 
 const ORG_EXPORT_COLUMNS = ['Name', 'Code', 'Domain', 'Admin Email', 'Status', 'Plan', 'Timezone', 'Admins', 'Students'];

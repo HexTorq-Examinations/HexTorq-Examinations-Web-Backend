@@ -4,6 +4,7 @@ const ApiError = require('../utils/ApiError');
 const crypto = require('crypto');
 const { repairQuestionOptions } = require('../utils/questionOptionRepair');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
+const { parseListQuery, paginated } = require('../utils/listQuery');
 
 const scopeWhere = (req) => {
   if (req.user.role === 'ADMIN' && req.user.organizationId) {
@@ -44,12 +45,38 @@ const toPublicQuestion = (question) => ({
 });
 
 const list = asyncHandler(async (req, res) => {
-  const exams = await prisma.exam.findMany({
-    where: scopeWhere(req),
-    include: { _count: { select: { questions: true, mappings: true } } },
-    orderBy: { createdAt: 'desc' },
+  const search = String(req.query.search || '').trim();
+  const tab = ['active', 'test', 'archived'].includes(req.query.tab) ? req.query.tab : null;
+  const tabWhere = tab === 'test' ? { isTestExam: true }
+    : tab === 'archived' ? { isTestExam: false, status: 'Closed' }
+    : tab === 'active' ? { isTestExam: false, status: { not: 'Closed' } }
+    : {};
+  const where = {
+    ...scopeWhere(req),
+    ...tabWhere,
+    ...(search ? { OR: [{ title: { contains: search, mode: 'insensitive' } }, { subject: { contains: search, mode: 'insensitive' } }] } : {}),
+  };
+  const include = { _count: { select: { questions: true, mappings: true } } };
+
+  if (req.query.page === undefined && req.query.pageSize === undefined) {
+    const exams = await prisma.exam.findMany({ where, include, orderBy: { createdAt: 'desc' } });
+    return res.json(exams.map(toPublic));
+  }
+
+  const listQuery = parseListQuery(req.query, {
+    sortable: { title: { title: 'asc' }, subject: { subject: 'asc' }, status: { status: 'asc' }, duration: { duration: 'asc' }, totalMarks: { totalMarks: 'asc' }, createdAt: { createdAt: 'desc' } },
   });
-  res.json(exams.map(toPublic));
+  const field = Object.keys(listQuery.orderBy)[0];
+  listQuery.orderBy = { [field]: listQuery.order };
+  const baseWhere = scopeWhere(req);
+  const [exams, total, activeCount, testCount, archivedCount] = await prisma.$transaction([
+    prisma.exam.findMany({ where, include, orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take }),
+    prisma.exam.count({ where }),
+    prisma.exam.count({ where: { ...baseWhere, isTestExam: false, status: { not: 'Closed' } } }),
+    prisma.exam.count({ where: { ...baseWhere, isTestExam: true } }),
+    prisma.exam.count({ where: { ...baseWhere, isTestExam: false, status: 'Closed' } }),
+  ]);
+  res.json({ ...paginated(exams.map(toPublic), total, listQuery), counts: { active: activeCount, test: testCount, archived: archivedCount } });
 });
 
 const EXAM_EXPORT_COLUMNS = ['Title', 'Subject', 'Status', 'Duration (min)', 'Total Marks', 'Passing Marks', 'Questions', 'Mappings', 'Version', 'Test Exam'];

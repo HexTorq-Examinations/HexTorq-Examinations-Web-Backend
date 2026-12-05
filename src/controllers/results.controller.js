@@ -5,6 +5,7 @@ const PDFDocument = require('pdfkit');
 const { answersMatch, scoreAttemptSnapshot } = require('../utils/scoring');
 const { ensureClassGroupConversation, postSystemMessage } = require('./messaging.controller');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
+const { parseListQuery, paginated, applySortOrder } = require('../utils/listQuery');
 
 const scopeWhere = (req) => {
   if (req.user.role === 'ADMIN' && req.user.organizationId) {
@@ -69,14 +70,14 @@ const toPublic = (r) => ({
 // Results are derived from real ExamAttempt rows (score, status) rather than entered by
 // hand — every exam that has at least one finished attempt gets a Result row lazily
 // created/kept in sync here, so the registry always reflects actual student activity.
-const syncResultsFromAttempts = async (req) => {
+const syncResultsFromAttempts = async (req, examIds) => {
   const examOrgFilter = req.user.role === 'ADMIN' && req.user.organizationId
     ? { organizationId: req.user.organizationId }
     : {};
 
   const finishedByExam = await prisma.examAttempt.groupBy({
     by: ['examId'],
-    where: { status: { in: ['COMPLETED', 'TERMINATED'] }, exam: { ...examOrgFilter, isTestExam: false } },
+    where: { status: { in: ['COMPLETED', 'TERMINATED'] }, ...(examIds ? { examId: { in: examIds } } : {}), exam: { ...examOrgFilter, isTestExam: false } },
     _count: { _all: true },
   });
 
@@ -102,22 +103,44 @@ const syncResultsFromAttempts = async (req) => {
   }
 };
 
-const list = asyncHandler(async (req, res) => {
-  await syncResultsFromAttempts(req);
-  const results = await prisma.result.findMany({
-    where: { ...scopeWhere(req), exam: { ...(scopeWhere(req).exam || {}), isTestExam: false } },
+const resultInclude = {
+  exam: {
     include: {
-      exam: {
-        include: {
-          mappings: { include: { class: { include: { _count: { select: { students: true } } } } }, orderBy: { startAt: 'asc' } },
-          attempts: { include: { user: { include: { studentProfile: true } } } },
-          _count: { select: { attempts: { where: { status: 'IN_PROGRESS' } } } },
-        },
-      },
+      mappings: { include: { class: { include: { _count: { select: { students: true } } } } }, orderBy: { startAt: 'asc' } },
+      attempts: { include: { user: { include: { studentProfile: true } } } },
+      _count: { select: { attempts: { where: { status: 'IN_PROGRESS' } } } },
     },
-    orderBy: { id: 'desc' },
-  });
-  res.json(results.map(toPublic));
+  },
+};
+
+const list = asyncHandler(async (req, res) => {
+  const search = String(req.query.search || '').trim();
+  const status = ['Published', 'Pending Evaluation', 'In Progress'].includes(req.query.status) ? req.query.status : undefined;
+  const where = {
+    ...scopeWhere(req),
+    exam: { ...(scopeWhere(req).exam || {}), isTestExam: false, ...(search ? { title: { contains: search, mode: 'insensitive' } } : {}) },
+    ...(status ? { status } : {}),
+  };
+
+  const matchingExamIds = search
+    ? (await prisma.exam.findMany({ where: { ...(scopeWhere(req).exam || {}), isTestExam: false, title: { contains: search, mode: 'insensitive' } }, select: { id: true } })).map((exam) => exam.id)
+    : undefined;
+  await syncResultsFromAttempts(req, matchingExamIds);
+
+  if (req.query.page === undefined && req.query.pageSize === undefined) {
+    const results = await prisma.result.findMany({ where, include: resultInclude, orderBy: { id: 'desc' } });
+    return res.json(results.map(toPublic));
+  }
+
+  const listQuery = parseListQuery(req.query, { sortable: { examName: { exam: { title: 'asc' } }, totalStudents: { totalStudents: 'asc' }, publishedDate: { publishedDate: 'asc' }, status: { status: 'asc' } } });
+  listQuery.orderBy = applySortOrder(listQuery.orderBy, listQuery.order);
+  const [results, total, publishedCount, pendingCount] = await prisma.$transaction([
+    prisma.result.findMany({ where, include: resultInclude, orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take }),
+    prisma.result.count({ where }),
+    prisma.result.count({ where: { ...where, status: 'Published' } }),
+    prisma.result.count({ where: { ...where, status: 'Pending Evaluation' } }),
+  ]);
+  res.json({ ...paginated(results.map(toPublic), total, listQuery), counts: { published: publishedCount, pending: pendingCount } });
 });
 
 const RESULT_EXPORT_COLUMNS = ['Exam Name', 'Candidates', 'Date Published', 'Status', 'Avg Score %', 'Pass Rate %'];
