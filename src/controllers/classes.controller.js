@@ -10,6 +10,7 @@ const normalizeYearOfStudy = (value) => {
 const toPublic = (c) => ({
   id: c.id,
   name: c.name,
+  degreeLevel: c.degreeLevel,
   yearOfStudy: c.yearOfStudy,
   departmentId: c.departmentId,
   createdAt: c.createdAt,
@@ -68,12 +69,13 @@ const get = asyncHandler(async (req, res) => {
 const create = asyncHandler(async (req, res) => {
   const { name, departmentId } = req.body;
   const yearOfStudy = normalizeYearOfStudy(req.body.yearOfStudy);
-  if (!name || !departmentId || !yearOfStudy || yearOfStudy < 1 || yearOfStudy > 5) {
-    throw new ApiError(400, 'name, departmentId, and a year of study between 1 and 5 are required');
+  const degreeLevel = req.body.degreeLevel || 'UG';
+  if (!name || !departmentId || !yearOfStudy || yearOfStudy < 1 || yearOfStudy > 5 || !['UG', 'PG'].includes(degreeLevel)) {
+    throw new ApiError(400, 'name, departmentId, degree level (UG or PG), and a year of study between 1 and 5 are required');
   }
   await assertOwnedDepartment(departmentId, req.user.organizationId);
 
-  const cls = await prisma.class.create({ data: { name, departmentId, yearOfStudy }, include: { _count: { select: { students: true } } } });
+  const cls = await prisma.class.create({ data: { name, departmentId, degreeLevel, yearOfStudy }, include: { _count: { select: { students: true } } } });
   res.status(201).json(toPublic(cls));
 });
 
@@ -92,11 +94,12 @@ const update = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { name } = req.body;
   const yearOfStudy = normalizeYearOfStudy(req.body.yearOfStudy);
-  if (!name || !yearOfStudy || yearOfStudy < 1 || yearOfStudy > 5) {
-    throw new ApiError(400, 'name and a year of study between 1 and 5 are required');
+  const degreeLevel = req.body.degreeLevel || 'UG';
+  if (!name || !yearOfStudy || yearOfStudy < 1 || yearOfStudy > 5 || !['UG', 'PG'].includes(degreeLevel)) {
+    throw new ApiError(400, 'name, degree level (UG or PG), and a year of study between 1 and 5 are required');
   }
   await assertOwnedClass(id, req.user.organizationId);
-  const cls = await prisma.class.update({ where: { id }, data: { name, yearOfStudy }, include: { _count: { select: { students: true } } } });
+  const cls = await prisma.class.update({ where: { id }, data: { name, degreeLevel, yearOfStudy }, include: { _count: { select: { students: true } } } });
   res.json(toPublic(cls));
 });
 
