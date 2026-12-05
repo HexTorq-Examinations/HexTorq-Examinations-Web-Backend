@@ -3,12 +3,29 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { deleteStudentsInClasses } = require('./classes.controller');
 
-const toPublic = (b) => ({ id: b.id, name: b.name, createdAt: b.createdAt, schoolCount: b._count?.schools });
+const toPublic = (b) => {
+  const departments = b.schools?.flatMap((school) => school.departments || []) || [];
+  const classes = departments.flatMap((department) => department.classes || []);
+  return {
+    id: b.id,
+    name: b.name,
+    createdAt: b.createdAt,
+    schoolCount: b._count?.schools ?? b.schools?.length ?? 0,
+    departmentCount: departments.length,
+    classCount: classes.length,
+    studentCount: classes.reduce((total, cls) => total + (cls._count?.students || 0), 0),
+  };
+};
+
+const hierarchyInclude = {
+  _count: { select: { schools: true } },
+  schools: { include: { departments: { include: { classes: { include: { _count: { select: { students: true } } } } } } } },
+};
 
 const list = asyncHandler(async (req, res) => {
   const batches = await prisma.batch.findMany({
     where: { organizationId: req.user.organizationId },
-    include: { _count: { select: { schools: true } } },
+    include: hierarchyInclude,
     orderBy: { createdAt: 'desc' },
   });
   res.json(batches.map(toPublic));
@@ -21,7 +38,7 @@ const create = asyncHandler(async (req, res) => {
 
   const batch = await prisma.batch.create({
     data: { name, organizationId: req.user.organizationId },
-    include: { _count: { select: { schools: true } } },
+    include: hierarchyInclude,
   });
   res.status(201).json(toPublic(batch));
 });
@@ -33,7 +50,7 @@ const update = asyncHandler(async (req, res) => {
   if (!existing || existing.organizationId !== req.user.organizationId) {
     throw new ApiError(404, 'Batch not found');
   }
-  const batch = await prisma.batch.update({ where: { id }, data: { name }, include: { _count: { select: { schools: true } } } });
+  const batch = await prisma.batch.update({ where: { id }, data: { name }, include: hierarchyInclude });
   res.json(toPublic(batch));
 });
 
