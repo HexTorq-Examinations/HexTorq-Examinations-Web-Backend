@@ -34,7 +34,8 @@ const toPublic = (m) => {
   hall: m.hall,
   status: m.status,
   graceMinutes: m.graceMinutes,
-  createdAt: m.createdAt,
+   createdAt: m.createdAt,
+   assignedStudentCount: m._count?.studentAssignments ?? 0,
   });
 };
 
@@ -91,7 +92,7 @@ const list = asyncHandler(async (req, res) => {
     where.classId = classId;
   }
 
-  const include = { exam: { include: { _count: { select: { questions: true } } } }, class: true };
+  const include = { exam: { include: { _count: { select: { questions: true } } } }, class: true, _count: { select: { studentAssignments: true } } };
   if (req.query.page === undefined && req.query.pageSize === undefined) {
     const mappings = await prisma.examMapping.findMany({ where, include, orderBy: { startAt: 'asc' } });
     return res.json(mappings.map(toPublic));
@@ -160,39 +161,45 @@ const exportMappings = asyncHandler(async (req, res) => {
   await sendTabularExport(res, { rows, allColumns: MAPPING_EXPORT_COLUMNS, requestedColumns, format, filename: 'exam-mappings' });
 });
 
-// POST /api/exam-mappings { examId, classId, date, startTime, endTime, hall, status }
 const create = asyncHandler(async (req, res) => {
-  const { examId, classId, date, startTime, endTime, hall, status, graceMinutes, confirmOverlap = false } = req.body;
-  if (!examId || !classId || !date || !startTime || !endTime) {
-    throw new ApiError(400, 'examId, classId, date, startTime, and endTime are required');
-  }
+  const { examId, classId, classSelections, date, startTime, endTime, hall, status, graceMinutes, confirmOverlap = false } = req.body;
+  const selections = Array.isArray(classSelections) && classSelections.length ? classSelections : classId ? [{ classId, studentIds: null }] : [];
+  if (!examId || !selections.length || !date || !startTime || !endTime) throw new ApiError(400, 'Exam, students, date, start time, and end time are required');
   const exam = await assertOwnedExam(examId, req.user.organizationId);
-  if (exam.status !== 'Published') {
-    throw new ApiError(400, 'Publish the exam before mapping it to students');
-  }
-  await assertOwnedClass(classId, req.user.organizationId);
+  if (exam.status !== 'Published') throw new ApiError(400, 'Publish the exam before mapping it to students');
   const timezone = exam.organization?.timezone || 'Asia/Kolkata';
   const { startAt, endAt } = buildWindow(date, startTime, endTime, timezone);
-  const existing = await prisma.examMapping.findUnique({ where: { examId_classId: { examId, classId } } });
-  await assertNoOverlap({ classId, startAt, endAt, excludeId: existing?.id, confirmed: confirmOverlap });
   const settings = await getResolvedSettingsForUser(req.user);
-  const resolvedGraceMinutes = graceMinutes === undefined || graceMinutes === null || graceMinutes === ''
-    ? settings.defaultGraceMinutes
-    : Math.max(0, Number(graceMinutes) || 0);
+  const resolvedGraceMinutes = graceMinutes === undefined || graceMinutes === null || graceMinutes === '' ? settings.defaultGraceMinutes : Math.max(0, Number(graceMinutes) || 0);
 
-  const mapping = await prisma.$transaction(async (tx) => {
+  for (const selection of selections) {
+    if (!selection?.classId || (Array.isArray(classSelections) && (!Array.isArray(selection.studentIds) || !selection.studentIds.length))) throw new ApiError(400, 'Select at least one student for every selected class');
+    await assertOwnedClass(selection.classId, req.user.organizationId);
+    if (Array.isArray(selection.studentIds)) {
+      const ids = [...new Set(selection.studentIds)];
+      const count = await prisma.user.count({ where: { id: { in: ids }, role: 'STUDENT', studentProfile: { classId: selection.classId } } });
+      if (count !== ids.length) throw new ApiError(400, 'A selected student does not belong to the selected class');
+    }
+    const existing = await prisma.examMapping.findUnique({ where: { examId_classId: { examId, classId: selection.classId } } });
+    await assertNoOverlap({ classId: selection.classId, startAt, endAt, excludeId: existing?.id, confirmed: confirmOverlap });
+  }
+
+  const mappings = await prisma.$transaction(async (tx) => Promise.all(selections.map(async (selection) => {
     const saved = await tx.examMapping.upsert({
-      where: { examId_classId: { examId, classId } },
+      where: { examId_classId: { examId, classId: selection.classId } },
       update: { date: startAt, startTime, endTime, timezone, startAt, endAt, graceMinutes: resolvedGraceMinutes, hall: hall || 'Virtual', status: status || 'Scheduled' },
-      create: { examId, classId, date: startAt, startTime, endTime, timezone, startAt, endAt, graceMinutes: resolvedGraceMinutes, hall: hall || 'Virtual', status: status || 'Scheduled' },
-      include: { exam: { include: { _count: { select: { questions: true } } } }, class: true },
+      create: { examId, classId: selection.classId, date: startAt, startTime, endTime, timezone, startAt, endAt, graceMinutes: resolvedGraceMinutes, hall: hall || 'Virtual', status: status || 'Scheduled' },
+      include: { exam: { include: { _count: { select: { questions: true } } } }, class: true, _count: { select: { studentAssignments: true } } },
     });
-    const conversationId = await ensureClassGroupConversation(classId, req.user.id, tx);
-    await postSystemMessage(conversationId, req.user.id, `Exam scheduled: "${exam.title}" on ${date} from ${startTime} to ${endTime} (${timezone})${saved.hall ? ` at ${saved.hall}` : ''}.`, tx);
+    if (Array.isArray(selection.studentIds)) {
+      await tx.examMappingStudent.deleteMany({ where: { mappingId: saved.id } });
+      await tx.examMappingStudent.createMany({ data: [...new Set(selection.studentIds)].map((userId) => ({ mappingId: saved.id, userId })) });
+    }
+    const conversationId = await ensureClassGroupConversation(selection.classId, req.user.id, tx);
+    await postSystemMessage(conversationId, req.user.id, `Exam scheduled: "${exam.title}" on ${date} from ${startTime} to ${endTime} (${timezone}).`, tx);
     return saved;
-  });
-
-  res.status(201).json(toPublic(mapping));
+  })));
+  res.status(201).json({ mappings: mappings.map(toPublic) });
 });
 
 const assertOwnedMapping = async (id, organizationId) => {
@@ -251,8 +258,8 @@ const mine = asyncHandler(async (req, res) => {
   if (!profile) return res.json([]);
 
   const mappings = await prisma.examMapping.findMany({
-    where: { classId: profile.classId, exam: { status: 'Published' } },
-    include: { exam: { include: { _count: { select: { questions: true } } } }, class: true },
+    where: { classId: profile.classId, exam: { status: 'Published' }, OR: [{ studentAssignments: { none: {} } }, { studentAssignments: { some: { userId: req.user.id } } }] },
+    include: { exam: { include: { _count: { select: { questions: true } } } }, class: true, _count: { select: { studentAssignments: true } } },
     orderBy: { startAt: 'asc' },
   });
   res.json(mappings.map(toPublic));

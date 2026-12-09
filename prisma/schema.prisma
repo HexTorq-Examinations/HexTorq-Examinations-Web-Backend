@@ -65,6 +65,7 @@ model User {
 
   studentProfile StudentProfile?
   examAttempts   ExamAttempt[]
+  examMappingAssignments ExamMappingStudent[]
 
   createdConversations Conversation[]            @relation("ConversationCreator")
   conversations        ConversationParticipant[]
@@ -281,7 +282,23 @@ model ExamMapping {
   graceMinutes Int      @default(0)
   createdAt    DateTime @default(now())
 
+  studentAssignments ExamMappingStudent[]
+
   @@unique([examId, classId])
+}
+
+// A non-empty assignment list restricts a class mapping to those students.
+// Legacy mappings without rows continue to grant access to the full class.
+model ExamMappingStudent {
+  id        String      @id @default(cuid())
+  mappingId String
+  mapping   ExamMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+
+  @@unique([mappingId, userId])
+  @@index([userId])
 }
 
 model AuditLog {

@@ -257,9 +257,10 @@ const assertStudentHasMapping = async (examId, userId) => {
 
   const mapping = await prisma.examMapping.findUnique({
     where: { examId_classId: { examId, classId: profile.classId } },
-    include: { exam: { select: { status: true } } },
+    include: { exam: { select: { status: true } }, studentAssignments: { where: { userId }, select: { id: true } }, _count: { select: { studentAssignments: true } } },
   });
   if (!mapping) throw new ApiError(403, 'This exam has not been scheduled for your class');
+  if (mapping._count.studentAssignments > 0 && mapping.studentAssignments.length === 0) throw new ApiError(403, 'This exam has not been assigned to you');
   if (mapping.exam.status !== 'Published') throw new ApiError(403, 'This exam has not been published yet');
 
   const priorAttempt = await prisma.examAttempt.findFirst({
