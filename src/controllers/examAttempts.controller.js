@@ -231,10 +231,16 @@ const finalizeIfExpired = async (attempt) => {
 
 const syncActiveAttemptDeadline = async (attempt, mapping, profile) => {
   if (!attempt || attempt.status !== 'IN_PROGRESS') return attempt;
+  // `expiresAt` is fixed when an attempt starts: it is the earlier of the
+  // exam-duration cap and the mapping deadline. Never recalculate an existing
+  // deadline during a status refresh. In particular, if the duration expires
+  // while the class window remains open, replacing it with the mapping deadline
+  // would wrongly give the student more time after their timer reached zero.
+  // Explicit admin extensions are handled by extendAttemptsForMapping instead.
+  if (attempt.expiresAt) return attempt;
+
+  // Compatibility for legacy attempts created before expiresAt was stored.
   const deadline = mappingDeadline(mapping, profile);
-  if (attempt.expiresAt && (attempt.expiresAt.getTime() >= deadline.getTime() || attempt.expiresAt.getTime() > Date.now())) {
-    return attempt;
-  }
   const updated = await prisma.examAttempt.update({
     where: { id: attempt.id },
     data: { expiresAt: deadline },
