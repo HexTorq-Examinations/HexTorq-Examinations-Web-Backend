@@ -550,7 +550,12 @@ const csvEscape = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
 const csvFilename = (value) => String(value || 'export').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'export';
 
 const buildMappingResultRows = async (mapping) => {
-  const students = mapping.class.students || [];
+  const assignedUserIds = mapping.studentAssignments?.map((assignment) => assignment.userId) || [];
+  // A manual mapping only exports its explicitly assigned students. Legacy
+  // mappings have no assignment rows and continue to export the full class.
+  const students = assignedUserIds.length
+    ? (mapping.class.students || []).filter((student) => assignedUserIds.includes(student.userId))
+    : (mapping.class.students || []);
   const attempts = await prisma.examAttempt.findMany({
     where: {
       examId: mapping.examId,
@@ -686,10 +691,18 @@ const exportMappingCsv = asyncHandler(async (req, res) => {
           students: { include: { user: true }, orderBy: { registerNumber: 'asc' } },
         },
       },
+      studentAssignments: { select: { userId: true } },
     },
   });
   if (!mapping) throw new ApiError(404, 'Exam mapping not found');
-  const rows = [detailedResultHeaders, ...(await buildMappingResultRows(mapping))];
+  const detailRows = await buildMappingResultRows(mapping);
+  const { format, requestedColumns } = parseExportQuery(req);
+  if (format) {
+    const rows = detailRows.map((row) => Object.fromEntries(detailedResultHeaders.map((header, index) => [header, row[index] ?? ''])));
+    await sendTabularExport(res, { rows, allColumns: detailedResultHeaders, requestedColumns, format, filename: `${csvFilename(`${mapping.exam.title}-${mapping.class.name}`)}-mapping-results` });
+    return;
+  }
+  const rows = [detailedResultHeaders, ...detailRows];
   res.setHeader('Content-Type', 'text/csv');
   res.setHeader('Content-Disposition', `attachment; filename="${csvFilename(`${mapping.exam.title}-${mapping.class.name}`)}-mapping-results.csv"`);
   res.send(rows.map((row) => row.map(csvEscape).join(',')).join('\n'));
