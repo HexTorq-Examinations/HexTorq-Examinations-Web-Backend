@@ -12,7 +12,9 @@ const cookieOptions = () => {
     secure,
     sameSite: secure ? 'none' : 'lax',
     path: '/api/auth',
-    maxAge: 30 * 24 * 60 * 60 * 1000,
+    // Do not leave an authenticated refresh cookie on a shared lab computer
+    // after its browser session ends. The database expiry remains a server-side
+    // cap, but the browser cookie itself is intentionally session-only.
   };
 };
 
