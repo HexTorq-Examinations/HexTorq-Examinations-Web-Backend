@@ -11,10 +11,15 @@ const startDeadlineWorker = ({ pollIntervalMs = 2000, batchSize = 25 } = {}) => 
   let stopped = false;
   let timer = null;
 
-  const heartbeat = (data = {}) => prisma.workerHeartbeat.upsert({
+  const heartbeat = ({ jobsProcessed = 0, ...data } = {}) => prisma.workerHeartbeat.upsert({
     where: { id: workerId },
-    update: { status: 'RUNNING', lastSeenAt: new Date(), stoppedAt: null, ...data },
-    create: { id: workerId, workerType: 'DEADLINE', hostname: os.hostname(), processId: process.pid, ...data },
+    update: {
+      status: 'RUNNING', lastSeenAt: new Date(), stoppedAt: null, ...data,
+      ...(jobsProcessed > 0 ? { jobsProcessed: { increment: jobsProcessed } } : {}),
+    },
+    // Prisma accepts atomic increment operations only in `update`, not in the
+    // initial `create` half of an upsert.
+    create: { id: workerId, workerType: 'DEADLINE', hostname: os.hostname(), processId: process.pid, jobsProcessed, ...data },
   });
 
   const poll = async () => {
@@ -27,7 +32,7 @@ const startDeadlineWorker = ({ pollIntervalMs = 2000, batchSize = 25 } = {}) => 
         claimed = await processDeadlineJobs(workerId, batchSize);
         processed += claimed;
       } while (!stopped && claimed === batchSize);
-      await heartbeat(processed > 0 ? { lastJobAt: new Date(), jobsProcessed: { increment: processed }, lastError: null } : {});
+      await heartbeat(processed > 0 ? { lastJobAt: new Date(), jobsProcessed: processed, lastError: null } : {});
     } catch (error) {
       logger.error({ err: error, workerId }, 'deadline worker poll failed');
       await heartbeat({ lastError: error instanceof Error ? error.message.slice(0, 2000) : String(error) }).catch(() => {});

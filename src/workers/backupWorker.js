@@ -19,10 +19,13 @@ const startBackupWorker = ({ pollIntervalMs = 15 * 60 * 1000 } = {}) => {
   let timer = null;
   let running = false;
 
-  const heartbeat = (data = {}) => prisma.workerHeartbeat.upsert({
+  const heartbeat = ({ jobsProcessed = 0, ...data } = {}) => prisma.workerHeartbeat.upsert({
     where: { id: workerId },
-    update: { status: 'RUNNING', lastSeenAt: new Date(), stoppedAt: null, ...data },
-    create: { id: workerId, workerType: 'BACKUP', hostname: os.hostname(), processId: process.pid, ...data },
+    update: {
+      status: 'RUNNING', lastSeenAt: new Date(), stoppedAt: null, ...data,
+      ...(jobsProcessed > 0 ? { jobsProcessed: { increment: jobsProcessed } } : {}),
+    },
+    create: { id: workerId, workerType: 'BACKUP', hostname: os.hostname(), processId: process.pid, jobsProcessed, ...data },
   });
 
   const poll = async () => {
@@ -38,7 +41,7 @@ const startBackupWorker = ({ pollIntervalMs = 15 * 60 * 1000 } = {}) => {
           includeMedia: settings.includeMedia,
           trigger: `scheduled:${settings.backupFrequency}`,
         });
-        await heartbeat({ lastJobAt: new Date(), jobsProcessed: { increment: 1 }, lastError: null });
+        await heartbeat({ lastJobAt: new Date(), jobsProcessed: 1, lastError: null });
         logger.info({ workerId, backup: backup.name, includeMedia: backup.includeMedia }, 'scheduled backup completed');
       }
     } catch (error) {
