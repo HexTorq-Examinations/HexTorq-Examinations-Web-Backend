@@ -7,6 +7,7 @@ const { assertOwnedClass } = require('./classes.controller');
 const { createPasswordResetToken } = require('../utils/authTokens');
 const { sendPasswordResetEmail } = require('../utils/mailer');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
+const { parseListQuery, paginated } = require('../utils/listQuery');
 
 const DEFAULT_PASSWORD = 'password123';
 
@@ -41,14 +42,48 @@ const assertOwnedStudent = async (id, req) => {
 const list = asyncHandler(async (req, res) => {
   const { classId } = req.query;
   if (!classId) throw new ApiError(400, 'classId query param is required');
-  const cls = await assertOwnedClass(classId, req.user.organizationId);
+  await assertOwnedClass(classId, req.user.organizationId);
 
-  const students = await prisma.user.findMany({
-    where: { role: 'STUDENT', studentProfile: { classId } },
-    include: { studentProfile: true },
-    orderBy: { createdAt: 'desc' },
+  const search = String(req.query.search || '').trim();
+  const { status, accommodation } = req.query;
+  const where = {
+    role: 'STUDENT',
+    studentProfile: { classId },
+    ...(status && ['Active', 'Inactive', 'Suspended'].includes(status) ? { status } : {}),
+    ...(accommodation === 'yes' ? { OR: [{ studentProfile: { extraTimeMinutes: { gt: 0 } } }, { studentProfile: { accessibilityNotes: { not: null } } }] } : {}),
+    ...(accommodation === 'no' ? { AND: [{ studentProfile: { extraTimeMinutes: 0 } }, { OR: [{ studentProfile: { accessibilityNotes: null } }, { studentProfile: { accessibilityNotes: '' } }] }] } : {}),
+    ...(search ? { OR: [{ name: { contains: search, mode: 'insensitive' } }, { email: { contains: search, mode: 'insensitive' } }, { phone: { contains: search, mode: 'insensitive' } }, { studentProfile: { registerNumber: { contains: search, mode: 'insensitive' } } }] } : {}),
+  };
+
+  // Preserve the legacy array response for API consumers that do not opt into
+  // paging. The ERP tables always send page/pageSize and receive the envelope.
+  const isPaged = req.query.page !== undefined || req.query.pageSize !== undefined;
+  if (!isPaged) {
+    const students = await prisma.user.findMany({ where, include: { studentProfile: true }, orderBy: { createdAt: 'desc' } });
+    return res.json(students.map(toPublic));
+  }
+
+  const listQuery = parseListQuery(req.query, {
+    sortable: {
+      registerNumber: { studentProfile: { registerNumber: 'asc' } },
+      name: { name: 'asc' },
+      email: { email: 'asc' },
+      phone: { phone: 'asc' },
+      status: { status: 'asc' },
+      createdAt: { createdAt: 'desc' },
+    },
   });
-  res.json(students.map(toPublic));
+  if (listQuery.order === 'desc') {
+    const field = Object.keys(listQuery.orderBy)[0];
+    if (field === 'studentProfile') listQuery.orderBy = { studentProfile: { registerNumber: 'desc' } };
+    else listQuery.orderBy = { [field]: 'desc' };
+  }
+
+  const [students, total] = await prisma.$transaction([
+    prisma.user.findMany({ where, include: { studentProfile: true }, orderBy: listQuery.orderBy, skip: listQuery.skip, take: listQuery.take }),
+    prisma.user.count({ where }),
+  ]);
+  res.json(paginated(students.map(toPublic), total, listQuery));
 });
 
 const STUDENT_EXPORT_COLUMNS = ['Register Number', 'Name', 'Email', 'Phone', 'Status', 'Extra Time (min)', 'Accessibility Notes'];
