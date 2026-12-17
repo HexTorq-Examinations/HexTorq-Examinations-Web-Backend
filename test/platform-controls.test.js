@@ -40,6 +40,14 @@ test('deadline jobs use database locking, stale recovery, and worker heartbeats'
   assert.match(worker, /workerHeartbeat\.upsert/);
 });
 
+test('mapping extensions cannot alter a started attempt deadline', () => {
+  const mappings = source('src/controllers/examMappings.controller.js');
+  const attempts = source('src/controllers/examAttempts.controller.js');
+  assert.doesNotMatch(mappings, /extendAttemptsForMapping/);
+  assert.match(mappings, /attemptsExtended: 0/);
+  assert.match(attempts, /if \(attempt\.expiresAt\) return attempt/);
+});
+
 test('database uniqueness prevents duplicate active attempts and result rows', () => {
   const migration = source('prisma/migrations/20260707050000_operational_readiness/migration.sql');
   assert.match(migration, /ExamAttempt_one_active_per_student_exam_idx/);

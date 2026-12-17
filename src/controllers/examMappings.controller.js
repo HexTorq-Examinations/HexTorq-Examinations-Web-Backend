@@ -5,7 +5,6 @@ const { assertOwnedClass } = require('./classes.controller');
 const { ensureClassGroupConversation, postSystemMessage } = require('./messaging.controller');
 const { DateTime } = require('luxon');
 const { getResolvedSettingsForUser } = require('../utils/platformSettings');
-const { extendAttemptsForMapping } = require('../services/attemptDeadlineSync');
 const { sendTabularExport, parseExportQuery } = require('../utils/tabularExport');
 const { parseListQuery, paginated, applySortOrder } = require('../utils/listQuery');
 
@@ -221,10 +220,6 @@ const update = asyncHandler(async (req, res) => {
   const window = buildWindow(nextDate, nextStartTime, nextEndTime, existingMapping.timezone);
   await assertNoOverlap({ classId: existingMapping.classId, ...window, excludeId: id, confirmed: confirmOverlap });
 
-  const resolvedGraceMinutes = graceMinutes !== undefined ? Math.max(0, Number(graceMinutes) || 0) : existingMapping.graceMinutes;
-  const isWindowExtended = window.endAt.getTime() > existingMapping.endAt.getTime()
-    || resolvedGraceMinutes > existingMapping.graceMinutes;
-
   const mapping = await prisma.$transaction(async (tx) => {
     const saved = await tx.examMapping.update({
       where: { id },
@@ -236,13 +231,10 @@ const update = asyncHandler(async (req, res) => {
     return saved;
   });
 
-  // Widening the window (later end time or more grace) should actually give
-  // students already sitting the exam more time — including reopening anyone
-  // who already submitted (manually or via auto-submit) if there's genuinely
-  // more time now. See services/attemptDeadlineSync.js for exactly what this covers.
-  const syncResult = isWindowExtended ? await extendAttemptsForMapping(mapping) : { extended: 0, reopened: 0 };
-
-  res.json({ ...toPublic(mapping), attemptsExtended: syncResult.extended, attemptsReopened: syncResult.reopened });
+  // A mapping is only an access window for students who have not started.
+  // Each started attempt owns its persisted `expiresAt`, so this update must
+  // never alter a writer's deadline or reopen a completed attempt.
+  res.json({ ...toPublic(mapping), attemptsExtended: 0, attemptsReopened: 0 });
 });
 
 const remove = asyncHandler(async (req, res) => {

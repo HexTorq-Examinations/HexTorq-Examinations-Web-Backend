@@ -345,8 +345,8 @@ model ExamAttempt {
   endedAt             DateTime?
   // True only when the deadline had already passed at finalize time (worker,
   // inline expiry check, or a client request arriving after expiresAt) — a
-  // voluntary submit while time remained is always false. Only auto-submitted
-  // attempts are eligible to be reopened when an admin extends the exam window.
+  // voluntary submit while time remained is always false. Mapping changes never
+  // reopen finalized attempts; an attempt deadline remains fixed once started.
   autoSubmitted       Boolean?
   score               Float     @default(0)
   negativeMarking     Boolean   @default(false)
