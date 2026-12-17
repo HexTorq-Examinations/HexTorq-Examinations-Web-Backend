@@ -1,6 +1,5 @@
-// Single source of truth for "when does this student's exam window actually
-// close" — used both by the lazy per-request sync in examAttempts.controller.js
-// and by extendAttemptsForMapping below, so the two paths can't drift apart.
+// Calculates the schedule cap for legacy attempts that do not yet have their
+// own persisted deadline. New attempts persist an immutable `expiresAt`.
 const mappingDeadline = (mapping, profile) => new Date(
   mapping.endAt.getTime() + (mapping.graceMinutes + Math.max(0, profile?.extraTimeMinutes || 0)) * 60 * 1000
 );

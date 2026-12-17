@@ -236,7 +236,7 @@ const syncActiveAttemptDeadline = async (attempt, mapping, profile) => {
   // deadline during a status refresh. In particular, if the duration expires
   // while the class window remains open, replacing it with the mapping deadline
   // would wrongly give the student more time after their timer reached zero.
-  // Explicit admin extensions are handled by extendAttemptsForMapping instead.
+  // Mapping extensions intentionally affect only students who start later.
   if (attempt.expiresAt) return attempt;
 
   // Compatibility for legacy attempts created before expiresAt was stored.
